@@ -33,6 +33,7 @@ export function fmtUsd(n: number | null | undefined): string {
 export function fmtDurationSec(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return '—';
   const s = Math.max(0, Math.round(sec));
+  if (s > 0 && s < 60) return '1m';
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -92,6 +93,7 @@ export function formatPaceBadge(paceDeltaPct: number | null): PaceBadge | null {
 export interface QuotaHeadline {
   text: string;
   poolLabel: string;
+  fiveHourLabel: string;
   fiveHourPct: number | null;
   weeklyPct: number | null;
 }
@@ -108,13 +110,17 @@ export function formatQuotaHeadline(
     pools[0];
 
   if (!target) {
-    return { text: '', poolLabel: 'LS offline', fiveHourPct: null, weeklyPct: null };
+    return { text: '', poolLabel: 'LS offline', fiveHourLabel: '5h', fiveHourPct: null, weeklyPct: null };
   }
 
   const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
+  const fiveHourLabel =
+    target.fiveHour && !target.fiveHour.disabled && target.fiveHour.resetInSeconds !== null
+      ? fmtDurationSec(target.fiveHour.resetInSeconds)
+      : '5h';
   const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
   const parts: string[] = [];
-  if (fiveHourPct !== null) parts.push(`5h ${fiveHourPct}%`);
+  if (fiveHourPct !== null) parts.push(`${fiveHourLabel} ${fiveHourPct}%`);
   if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
   if (parts.length === 0 && target.buckets.length === 0) {
     parts.push(`${Math.round(target.remainingPct)}%`);
@@ -123,6 +129,7 @@ export function formatQuotaHeadline(
   return {
     text: parts.join(' · '),
     poolLabel: target.label,
+    fiveHourLabel,
     fiveHourPct,
     weeklyPct,
   };

@@ -180,10 +180,10 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
       const pollTool = toolsRes.tools.find((t) => t.name === 'app_get_snapshot');
       assert.ok(openTool);
       assert.ok(pollTool);
-      assert.equal(openTool.title, 'Usage Monitor · 5h 92% · Wk 50%');
+      assert.equal(openTool.title, 'Usage Monitor · 30m 92% · Wk 50%');
       const entrypoints = (openTool._meta?.['com.google.antigravity/ui'] as { entrypoints: Array<{ title: string }> }).entrypoints;
-      assert.equal(entrypoints[0].title, 'Usage Monitor · 5h 92% · Wk 50%');
-      assert.equal(entrypoints[1].title, 'Usage Monitor · 5h 92% · Wk 50%');
+      assert.equal(entrypoints[0].title, 'Usage Monitor · 30m 92% · Wk 50%');
+      assert.equal(entrypoints[1].title, 'Usage Monitor · 30m 92% · Wk 50%');
       assert.equal((openTool._meta?.ui as { resourceUri: string }).resourceUri, 'ui://agy-usage-monitor/app.html');
       assert.deepEqual(
         (pollTool._meta?.ui as { visibility: string[] }).visibility,

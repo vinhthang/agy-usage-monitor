@@ -1,5 +1,6 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fmtDurationSec } from '../ui/format.ts';
 
 export interface CliStatusLinePayload {
   model?: { id?: string; display_name?: string; effort?: string } | null;
@@ -82,6 +83,7 @@ export function formatCliStatusLine(payload: CliStatusLinePayload): string {
 
   if (payload.quota && typeof payload.quota === 'object') {
     let min5hPct: number | null = null;
+    let min5hResetSec: number | null = null;
     let minWkPct: number | null = null;
     let minOtherPct: number | null = null;
     for (const [key, q] of Object.entries(payload.quota)) {
@@ -93,13 +95,19 @@ export function formatCliStatusLine(payload: CliStatusLinePayload): string {
       if (kl.includes('weekly') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds > 18_000)) {
         if (minWkPct === null || pct < minWkPct) minWkPct = pct;
       } else if (kl.includes('5h') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds <= 18_000)) {
-        if (min5hPct === null || pct < min5hPct) min5hPct = pct;
+        if (min5hPct === null || pct < min5hPct) {
+          min5hPct = pct;
+          min5hResetSec = typeof q.reset_in_seconds === 'number' && Number.isFinite(q.reset_in_seconds)
+            ? q.reset_in_seconds
+            : null;
+        }
       } else if (minOtherPct === null || pct < minOtherPct) {
         minOtherPct = pct;
       }
     }
     if (min5hPct !== null) {
-      parts.push(`${colorForRemainingPct(min5hPct)}5h ${min5hPct}%${ANSI_RESET}`);
+      const lbl = min5hResetSec !== null ? fmtDurationSec(min5hResetSec) : '5h';
+      parts.push(`${colorForRemainingPct(min5hPct)}${lbl} ${min5hPct}%${ANSI_RESET}`);
     }
     if (minWkPct !== null) {
       parts.push(`${colorForRemainingPct(minWkPct)}wk ${minWkPct}%${ANSI_RESET}`);

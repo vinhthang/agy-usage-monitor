@@ -1,6 +1,21 @@
 // src/cli/statusline.ts
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+// src/ui/format.ts
+function fmtDurationSec(sec) {
+  if (sec === null || sec === void 0 || !Number.isFinite(sec)) return "\u2014";
+  const s = Math.max(0, Math.round(sec));
+  if (s > 0 && s < 60) return "1m";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor(s % 86400 / 3600);
+  const m = Math.floor(s % 3600 / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+// src/cli/statusline.ts
 var ANSI_RESET = "\x1B[0m";
 var ANSI_DIM = "\x1B[38;2;148;163;184m";
 var ANSI_GREEN = "\x1B[38;2;52;211;153m";
@@ -48,6 +63,7 @@ function formatCliStatusLine(payload) {
   }
   if (payload.quota && typeof payload.quota === "object") {
     let min5hPct = null;
+    let min5hResetSec = null;
     let minWkPct = null;
     let minOtherPct = null;
     for (const [key, q] of Object.entries(payload.quota)) {
@@ -59,13 +75,17 @@ function formatCliStatusLine(payload) {
       if (kl.includes("weekly") || typeof q.reset_in_seconds === "number" && q.reset_in_seconds > 18e3) {
         if (minWkPct === null || pct < minWkPct) minWkPct = pct;
       } else if (kl.includes("5h") || typeof q.reset_in_seconds === "number" && q.reset_in_seconds <= 18e3) {
-        if (min5hPct === null || pct < min5hPct) min5hPct = pct;
+        if (min5hPct === null || pct < min5hPct) {
+          min5hPct = pct;
+          min5hResetSec = typeof q.reset_in_seconds === "number" && Number.isFinite(q.reset_in_seconds) ? q.reset_in_seconds : null;
+        }
       } else if (minOtherPct === null || pct < minOtherPct) {
         minOtherPct = pct;
       }
     }
     if (min5hPct !== null) {
-      parts.push(`${colorForRemainingPct(min5hPct)}5h ${min5hPct}%${ANSI_RESET}`);
+      const lbl = min5hResetSec !== null ? fmtDurationSec(min5hResetSec) : "5h";
+      parts.push(`${colorForRemainingPct(min5hPct)}${lbl} ${min5hPct}%${ANSI_RESET}`);
     }
     if (minWkPct !== null) {
       parts.push(`${colorForRemainingPct(minWkPct)}wk ${minWkPct}%${ANSI_RESET}`);

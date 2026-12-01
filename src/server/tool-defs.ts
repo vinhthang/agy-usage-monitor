@@ -1,26 +1,12 @@
 import type { DashboardSnapshot, QuotaPoolSummary } from '../core/types.ts';
+import { fmtDurationSec, formatQuotaHeadline } from '../ui/format.ts';
 
 export const APP_RESOURCE_URI = 'ui://agy-usage-monitor/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
 export function formatDynamicMonitorTitle(quotaPools: QuotaPoolSummary[] = []): string {
-  const primary =
-    quotaPools.find((q) => q.poolId === 'gemini-4') ||
-    quotaPools.find((q) => q.fiveHour || q.weekly) ||
-    quotaPools[0];
-  if (!primary) return 'Usage Monitor';
-
-  const parts: string[] = [];
-  if (primary.fiveHour && !primary.fiveHour.disabled) {
-    parts.push(`5h ${Math.round(primary.fiveHour.remainingPct)}%`);
-  }
-  if (primary.weekly && !primary.weekly.disabled) {
-    parts.push(`Wk ${Math.round(primary.weekly.remainingPct)}%`);
-  }
-  if (parts.length === 0 && primary.buckets.length === 0) {
-    parts.push(`${Math.round(primary.remainingPct)}%`);
-  }
-  return parts.length > 0 ? `Usage Monitor · ${parts.join(' · ')}` : 'Usage Monitor';
+  const headline = formatQuotaHeadline(quotaPools);
+  return headline.text ? `Usage Monitor · ${headline.text}` : 'Usage Monitor';
 }
 
 export function getToolDefinitions(dynamicTitle = 'Usage Monitor') {
@@ -100,7 +86,14 @@ export function formatToolSummaryText(snapshot: DashboardSnapshot): string {
       ? snapshot.quotaPools
           .map((q) => {
             const winParts: string[] = [];
-            if (q.fiveHour) winParts.push(q.fiveHour.disabled ? '5h paused' : `5h ${q.fiveHour.remainingPct}%`);
+            if (q.fiveHour) {
+              if (q.fiveHour.disabled) {
+                winParts.push('5h paused');
+              } else {
+                const winLabel = q.fiveHour.resetInSeconds !== null ? fmtDurationSec(q.fiveHour.resetInSeconds) : '5h';
+                winParts.push(`${winLabel} ${q.fiveHour.remainingPct}%`);
+              }
+            }
             if (q.weekly) winParts.push(`Wk ${q.weekly.remainingPct}%`);
             return `${q.label}: ${winParts.length ? winParts.join(' / ') : `${q.remainingPct}%`}`;
           })

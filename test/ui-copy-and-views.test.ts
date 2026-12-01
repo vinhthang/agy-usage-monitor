@@ -308,13 +308,23 @@ describe('UI copy polish & session modal filtering', () => {
     assert.ok(overviewHtml.includes('5-Hour Limit'));
     assert.ok(overviewHtml.includes('Weekly Limit'));
     assert.ok(overviewHtml.includes('Paused (weekly limit reached)'));
-    assert.ok(overviewHtml.includes('5h 92% · Wk 50%'));
+    assert.ok(overviewHtml.includes('49m 92% · Wk 50%'));
     assert.equal(overviewHtml.includes('pace +78.9%'), false);
     assert.equal(overviewHtml.includes('(coordinator)'), false);
     assert.equal(overviewHtml.includes('research (research)'), false);
 
     const headline = formatQuotaHeadline(snap.quotaPools);
-    assert.equal(headline.text, '5h 92% · Wk 50%');
+    assert.equal(headline.text, '49m 92% · Wk 50%');
+    assert.equal(headline.fiveHourLabel, '49m');
+
+    const longWin = formatQuotaHeadline([
+      {
+        ...snap.quotaPools[0],
+        fiveHour: { ...snap.quotaPools[0].fiveHour!, resetInSeconds: 15300 },
+      },
+    ]);
+    assert.equal(longWin.text, '4h 15m 92% · Wk 50%');
+    assert.equal(longWin.fiveHourLabel, '4h 15m');
 
     const stepsHtml = renderSteps(snap, st);
     assert.ok(stepsHtml.includes('Low Cache'));

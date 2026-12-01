@@ -1381,23 +1381,49 @@ import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:f
 import { dirname as dirname2, join as join5 } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// src/ui/format.ts
+function fmtDurationSec(sec) {
+  if (sec === null || sec === void 0 || !Number.isFinite(sec)) return "\u2014";
+  const s = Math.max(0, Math.round(sec));
+  if (s > 0 && s < 60) return "1m";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor(s % 86400 / 3600);
+  const m = Math.floor(s % 3600 / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+function formatQuotaHeadline(pools, preferredModelId) {
+  const lower = String(preferredModelId || "").toLowerCase();
+  const wantsClaude = lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("gpt");
+  const target = (wantsClaude ? pools.find((p) => p.poolId === "claude-gpt") : pools.find((p) => p.poolId === "gemini-4")) || pools.find((p) => p.fiveHour || p.weekly) || pools[0];
+  if (!target) {
+    return { text: "", poolLabel: "LS offline", fiveHourLabel: "5h", fiveHourPct: null, weeklyPct: null };
+  }
+  const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
+  const fiveHourLabel = target.fiveHour && !target.fiveHour.disabled && target.fiveHour.resetInSeconds !== null ? fmtDurationSec(target.fiveHour.resetInSeconds) : "5h";
+  const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
+  const parts = [];
+  if (fiveHourPct !== null) parts.push(`${fiveHourLabel} ${fiveHourPct}%`);
+  if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
+  if (parts.length === 0 && target.buckets.length === 0) {
+    parts.push(`${Math.round(target.remainingPct)}%`);
+  }
+  return {
+    text: parts.join(" \xB7 "),
+    poolLabel: target.label,
+    fiveHourLabel,
+    fiveHourPct,
+    weeklyPct
+  };
+}
+
 // src/server/tool-defs.ts
 var APP_RESOURCE_URI = "ui://agy-usage-monitor/app.html";
 var APP_MIME_TYPE = "text/html;profile=mcp-app";
 function formatDynamicMonitorTitle(quotaPools = []) {
-  const primary = quotaPools.find((q) => q.poolId === "gemini-4") || quotaPools.find((q) => q.fiveHour || q.weekly) || quotaPools[0];
-  if (!primary) return "Usage Monitor";
-  const parts = [];
-  if (primary.fiveHour && !primary.fiveHour.disabled) {
-    parts.push(`5h ${Math.round(primary.fiveHour.remainingPct)}%`);
-  }
-  if (primary.weekly && !primary.weekly.disabled) {
-    parts.push(`Wk ${Math.round(primary.weekly.remainingPct)}%`);
-  }
-  if (parts.length === 0 && primary.buckets.length === 0) {
-    parts.push(`${Math.round(primary.remainingPct)}%`);
-  }
-  return parts.length > 0 ? `Usage Monitor \xB7 ${parts.join(" \xB7 ")}` : "Usage Monitor";
+  const headline = formatQuotaHeadline(quotaPools);
+  return headline.text ? `Usage Monitor \xB7 ${headline.text}` : "Usage Monitor";
 }
 function getToolDefinitions(dynamicTitle = "Usage Monitor") {
   return [
@@ -1471,7 +1497,14 @@ function formatToolSummaryText(snapshot) {
   const s = snapshot.activeSession;
   const quotaStr = snapshot.quotaPools.length > 0 ? snapshot.quotaPools.map((q) => {
     const winParts = [];
-    if (q.fiveHour) winParts.push(q.fiveHour.disabled ? "5h paused" : `5h ${q.fiveHour.remainingPct}%`);
+    if (q.fiveHour) {
+      if (q.fiveHour.disabled) {
+        winParts.push("5h paused");
+      } else {
+        const winLabel = q.fiveHour.resetInSeconds !== null ? fmtDurationSec(q.fiveHour.resetInSeconds) : "5h";
+        winParts.push(`${winLabel} ${q.fiveHour.remainingPct}%`);
+      }
+    }
     if (q.weekly) winParts.push(`Wk ${q.weekly.remainingPct}%`);
     return `${q.label}: ${winParts.length ? winParts.join(" / ") : `${q.remainingPct}%`}`;
   }).join(", ") : "Unavailable";

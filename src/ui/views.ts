@@ -56,9 +56,9 @@ export function renderBrandQuotaPills(snap: DashboardSnapshot): string {
   const pill = (label: string, pct: number | null) => {
     if (pct === null) return '';
     const cls = pct <= 15 ? 'bad' : pct <= 35 ? 'warn' : 'ok';
-    return `<span class="badge ${cls}">${label} ${pct}%</span>`;
+    return `<span class="badge ${cls}">${esc(label)} ${pct}%</span>`;
   };
-  const pills = `${pill('5h', h.fiveHourPct)}${pill('Wk', h.weeklyPct)}`;
+  const pills = `${pill(h.fiveHourLabel, h.fiveHourPct)}${pill('Wk', h.weeklyPct)}`;
   return pills || `<span class="badge">${esc(h.text)}</span>`;
 }
 
@@ -103,7 +103,7 @@ export function renderOverview(snap: DashboardSnapshot): string {
       <div class="card"><div class="metric-label">Output Speed</div><div class="metric-val">${s?.avgTps !== null && s?.avgTps !== undefined ? `${s.avgTps.toFixed(1)} tok/s` : '—'}</div><div class="metric-sub">${esc(s?.primaryModelLabel || 'No model')}</div></div>
       <div class="card"><div class="metric-label">Avg TTFT</div><div class="metric-val">${s?.avgTtftMs !== null && s?.avgTtftMs !== undefined ? `${fmtInt(s.avgTtftMs)} ms` : '—'}</div><div class="metric-sub">${s ? `${fmtInt(snap.totalStepsCount || s.stepCount)} model turns` : 'No active session'}</div></div>
       <div class="card"><div class="metric-label">Active Context</div><div class="metric-val">${s ? fmtTokens(s.latestContextTokens) : '0'}</div><div class="metric-sub">Cache hit ${s?.latestCacheHitPct !== null && s?.latestCacheHitPct !== undefined ? `${s.latestCacheHitPct.toFixed(1)}%` : '—'}</div></div>
-      <div class="card"><div class="metric-label">Quota (5h / Wk)</div><div class="metric-val">${headline.text ? esc(headline.text) : '—'}</div><div class="metric-sub">${esc(quotaSub)}</div></div>
+      <div class="card"><div class="metric-label">Quota Remaining</div><div class="metric-val">${headline.text ? esc(headline.text) : '—'}</div><div class="metric-sub">${esc(quotaSub)}</div></div>
       <div class="card"><div class="metric-label">Session Tokens</div><div class="metric-val">${fmtTokens(totTok)}</div><div class="metric-sub">Out ${s ? fmtTokens(s.totalOutputTokens) : '0'} · Think ${s ? fmtTokens(s.totalThinkingTokens) : '0'}</div></div>
       <div class="card"><div class="metric-label">Est. API Cost</div><div class="metric-val">${fmtUsd(s?.totalCostUsd)}</div><div class="metric-sub">${esc(costSub)}</div></div>
     </div>
