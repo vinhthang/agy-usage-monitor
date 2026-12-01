@@ -1,0 +1,12 @@
+{
+  "name": "agy-usage-monitor",
+  "displayName": "AGY Usage Monitor",
+  "version": "0.1.0",
+  "description": "Read-only Antigravity monitor for live TPS, TTFT, context breakdown, quota pacing, subagent steps, and safety monitor logs.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Usage Monitor panel",
+    "Summarize token usage and cache hit rate for this session",
+    "Check my current model quota pools and safety monitor status"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "agy-usage-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Read-only Antigravity usage, speed, context, quota pacing, subagent, and safety monitor MCP App plugin.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "verify:dist": "node scripts/build.mjs --check",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agy-usage-monitor": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/mcp-server.mjs"
+      ],
+      "env": {
+        "AGY_USAGE_MONITOR_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

@@ -1,0 +1,82 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { discoverSafetyLogPaths, SafetyLogScanner } from '../src/core/safety-scanner.ts';
+
+describe('safety-scanner cross-platform discovery & incremental parsing', () => {
+  it('uses ~/Library/Logs/Antigravity/language_server.log on macOS and skips cli.log symlink', () => {
+    const home = mkdtempSync(join(tmpdir(), 'agy-safety-home-'));
+    try {
+      const macLogDir = join(home, 'Library', 'Logs', 'Antigravity');
+      const cliLogDir = join(home, '.gemini', 'antigravity', 'log');
+      mkdirSync(macLogDir, { recursive: true });
+      mkdirSync(cliLogDir, { recursive: true });
+
+      const desktopLog = join(macLogDir, 'language_server.log');
+      const cliReal = join(cliLogDir, 'cli-20261201_090000.log');
+      const cliSymlink = join(home, '.gemini', 'antigravity', 'cli.log');
+
+      writeFileSync(desktopLog, 'line1\n', 'utf8');
+      writeFileSync(cliReal, 'line2\n', 'utf8');
+      symlinkSync(cliReal, cliSymlink);
+
+      const sources = discoverSafetyLogPaths({
+        platform: 'darwin',
+        homeDir: home,
+        env: {},
+      });
+
+      assert.equal(sources.length, 2);
+      assert.ok(sources.some((s) => s.path === desktopLog && s.source === 'desktop'));
+      assert.ok(sources.some((s) => s.path === cliReal && s.source === 'cli'));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('incrementally tails glog safety events and handles log truncation', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-safety-scan-'));
+    try {
+      const logPath = join(dir, 'language_server.log');
+      writeFileSync(
+        logPath,
+        [
+          'ERROR: logging before google.Init: I1201 09:20:24.213471 1001 runner.go:961] Monitor agy_tool_safety FINISHED: triggered=false, reason="allowed_tool", duration=1.2ms',
+          'ERROR: logging before google.Init: I1201 09:20:25.213471 1001 runner.go:507] Monitor sir_flash_lite SKIPPED',
+          'I1201 09:20:26.000000 1002 eval.go:100] LLM Monitor sir_flash_lite: Calling LLM (model: flash_lite)',
+          'I1201 09:20:27.000000 1002 eval.go:150] LLM Monitor severe_internal_risks_agy: Evaluation complete. Triggered: true',
+          'W1201 09:20:28.000000 1003 net.go:42] got status: 429 RESOURCE_EXHAUSTED',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const scanner = new SafetyLogScanner({
+        sources: [{ path: logPath, source: 'desktop' }],
+      });
+      const first = scanner.scan();
+      assert.equal(first.toolSafetyChecks, 1);
+      assert.equal(first.toolSafetyTriggered, 0);
+      assert.equal(first.flashLiteSkipped, 1);
+      assert.equal(first.flashLiteRuns, 1);
+      assert.equal(first.heavyRiskRuns, 1);
+      assert.equal(first.heavyRiskTriggered, 1);
+      assert.equal(first.rateLimit429Count, 1);
+      assert.equal(first.recentEvents.length, 1);
+
+      // Simulate log rotation / truncation
+      writeFileSync(
+        logPath,
+        'I1201 09:25:00.000000 1004 runner.go:961] Monitor agy_tool_safety FINISHED: triggered=true, reason="blocked", duration=2.5ms\n',
+        'utf8'
+      );
+      const second = scanner.scan();
+      assert.equal(second.toolSafetyChecks, 2);
+      assert.equal(second.toolSafetyTriggered, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
