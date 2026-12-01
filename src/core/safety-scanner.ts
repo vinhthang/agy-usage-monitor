@@ -35,11 +35,21 @@ function parseDurationMs(rawVal: string | undefined, unit: string | undefined): 
   return null;
 }
 
-function parseGlogTimestampMs(mm: string, dd: string, hh: string, mi: string, ss: string): number {
-  const now = new Date();
-  const yr = now.getFullYear();
-  const d = new Date(yr, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
-  return Number.isFinite(d.getTime()) ? d.getTime() : Date.now();
+export function parseGlogTimestampMs(
+  mm: string,
+  dd: string,
+  hh: string,
+  mi: string,
+  ss: string,
+  nowMs = Date.now()
+): number {
+  const now = new Date(nowMs);
+  let yr = now.getFullYear();
+  let d = new Date(yr, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+  if (d.getTime() - nowMs > 86_400_000) {
+    d = new Date(yr - 1, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+  }
+  return Number.isFinite(d.getTime()) ? d.getTime() : nowMs;
 }
 
 export function discoverSafetyLogPaths(options: {

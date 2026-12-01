@@ -1,7 +1,7 @@
 {
   "name": "agy-usage-monitor",
   "displayName": "AGY Usage Monitor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read-only Antigravity monitor for live TPS, TTFT, context breakdown, quota pacing, subagent steps, and safety monitor logs.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

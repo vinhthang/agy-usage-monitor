@@ -26,7 +26,7 @@ Clean-room, MIT-licensed, strictly **read-only** telemetry monitor and MCP App (
 | **Live Quotas & Trajectories** | `hub_*.json` + Loopback Connect RPC (`GetUserStatus`, `RetrieveUserQuotaSummary`, `GetCascadeTrajectory`) | Strictly pinned to `127.0.0.1` / `localhost` / `::1`; refuses non-loopback addresses |
 | **Fallback Transcript Metrics** | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` | Read-only JSONL parser; safely ignores incomplete trailing appends |
 | **Safety Monitor & 429 Tailer** | Desktop `language_server.log` (`~/Library/Logs/Antigravity/` on macOS, `~/.config/Antigravity/logs/` on Linux, `%APPDATA%` on Windows) & `~/.gemini/antigravity/log/cli-*.log` | Incremental byte-offset reader that handles rotation/truncation and deduplicates multi-line LLM safety evaluations |
-| **Host Binaries & Settings** | *None* | Never touches launchers, shortcuts, `.desktop` entries, `argv.json`, `config.json`, or `settings.json`; never reads or forwards OAuth tokens externally |
+| **Host Binaries & Settings** | *None* | Never touches launchers, shortcuts, `.desktop` entries, `argv.json`, `config.json`, or `settings.json`; never reads or forwards OAuth tokens externally. Reads optional user `pricing.json` override and writes only `ledger-cache.json` (`plugin_data`) |
 
 ---
 
@@ -76,6 +76,23 @@ node ~/.gemini/config/plugins/agy-usage-monitor/dist/cli-statusline.mjs --print-
 ```
 
 Merge the printed `"statusLine"` object into `~/.gemini/antigravity-cli/settings.json` (or manage it via `/statusline` inside `agy`).
+
+---
+
+## Measurement Caveats & Scope
+
+- **Per-Agent Tokens vs. Global Quota Multipliers**: `5-Hour Limit` and `Weekly Limit` bars come from the Language Server's global model pools, whereas per-agent numbers reflect local step/transcript token counts and reference API list prices. The dashboard shows **which agent consumed the most tokens**, not which agent consumed the most server-side quota — backend quota multipliers (such as custom-agent or tier multipliers) are not exposed inside raw token counts.
+- **Local Host Scope vs. Remote `agy` Machines**: Accessing your workstation through **Antigravity Remote Web** works automatically because the UI communicates via MCP `postMessage` on that workstation. Monitoring a **separate remote SSH or cloud `agy` host** requires installing `agy-usage-monitor` on that remote host, since telemetry reads local `~/.gemini`, loopback `hub_*.json`, and local SQLite.
+- **Reference Pricing (`2026-12-01`) & Custom Overrides**: `Est. API Cost` uses API-equivalent list rates effective **`2026-12-01`** (10% cache-read tier; canonical defaults in [`config/pricing.default.json`](config/pricing.default.json)), with unknown models shown as `—`:
+
+  | Model Family | Uncached In ($/1M) | Cache Read ($/1M) | Output ($/1M) |
+  |---|---:|---:|---:|
+  | **Gemini 4 Carbon** | $4.00 | $0.40 | $20.00 |
+  | **Gemini 4 Neon** / Orchestrator | $3.00 | $0.30 | $15.00 |
+  | **Gemini 4 Hydrogen** / Argon | $1.50 | $0.15 | $7.50 |
+
+  To override rates without rebuilding, copy `config/pricing.default.json` to `~/.gemini/antigravity/plugin_data/agy-usage-monitor/pricing.json` (or point `AGY_USAGE_MONITOR_PRICING_FILE` at a JSON file).
+- **Analytics & Log Bounds**: `Analytics` attributes each root session (main + subagents) to its primary model and `last_modified_time` calendar day across the latest **500** SQLite sessions; fallback `transcript.jsonl` reads are tail-capped at **16 MB** per file and `language_server.log` initial reads at **8 MB**.
 
 ---
 

@@ -118,7 +118,7 @@ function parseGroupModels(description: string): string[] {
   return clean
     .split(',')
     .map((s) => s.trim())
-    .filter((m) => m && !/argon/i.test(m));
+    .filter(Boolean);
 }
 
 export function buildQuotaPoolsFromSummary(

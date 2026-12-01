@@ -4,7 +4,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { readTranscriptSteps } from '../src/core/transcript-reader.ts';
+import {
+  isValidConversationId,
+  readTranscriptSteps,
+  resolveSafeTranscriptPath,
+} from '../src/core/transcript-reader.ts';
 import { SqliteTrajectoryLedger } from '../src/core/sqlite-ledger.ts';
 
 describe('transcript-reader & read-only sqlite-ledger', () => {
@@ -49,6 +53,46 @@ describe('transcript-reader & read-only sqlite-ledger', () => {
       assert.equal(rows[0].contextTokens, 5000);
       assert.equal(rows[0].cacheHitPct, 80);
       assert.equal(rows[0].outputTokens, 200);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates conversationId UUIDs against traversal and tail-caps oversized transcripts', () => {
+    assert.equal(isValidConversationId('7aee133b-15a1-4cb9-96b5-ba620c4c574e'), true);
+    assert.equal(isValidConversationId('../etc/passwd'), false);
+    assert.equal(isValidConversationId('not-a-uuid'), false);
+
+    const brainDir = join(tmpdir(), 'agy-brain-safe');
+    assert.equal(resolveSafeTranscriptPath(brainDir, '../etc/passwd'), null);
+    assert.ok(
+      resolveSafeTranscriptPath(brainDir, '7aee133b-15a1-4cb9-96b5-ba620c4c574e')?.includes(
+        '7aee133b-15a1-4cb9-96b5-ba620c4c574e'
+      )
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), 'agy-tx-cap-'));
+    try {
+      const txPath = join(dir, 'transcript.jsonl');
+      const longLines = Array.from({ length: 8 }, (_, idx) =>
+        JSON.stringify({
+          step_index: idx,
+          type: 'PLANNER_RESPONSE',
+          model: 'gemini-4-neon-high',
+          input_tokens: 1000 + idx,
+          cache_read_tokens: 2000,
+          output_tokens: 100,
+        })
+      ).join('\n');
+      writeFileSync(txPath, `${longLines}\n`, 'utf8');
+
+      const rows = readTranscriptSteps(
+        txPath,
+        { id: 'main', name: 'Main Agent', role: 'coordinator', isMain: true },
+        undefined,
+        { maxBytes: 350 }
+      );
+      assert.ok(rows.length > 0 && rows.length < 8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

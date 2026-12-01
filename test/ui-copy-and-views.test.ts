@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DashboardSnapshot, SessionSummaryRecord } from '../src/core/types.ts';
 import {
+  fmtDurationSec,
   formatAnomalyLabel,
   formatPaceBadge,
   formatQuotaHeadline,
@@ -292,6 +293,10 @@ describe('UI copy polish & session modal filtering', () => {
     assert.equal(formatSafetyMonitorName('agy_tool_safety'), 'Tool Safety Gate');
     assert.equal(formatSafetyMonitorName('sir_flash_lite'), 'Flash-Lite Pre-check');
     assert.equal(formatSafetyMonitorName('severe_internal_risks_agy'), 'Deep Risk Review');
+
+    assert.equal(fmtDurationSec(45), '45s');
+    assert.equal(fmtDurationSec(0), '0s');
+    assert.equal(fmtDurationSec(15300), '4h 15m');
   });
 
   it('renders human-readable labels across overview, steps, and safety without internal jargon', () => {

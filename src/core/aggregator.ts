@@ -7,7 +7,7 @@ import { buildQuotaPools, buildQuotaPoolsFromSummary } from './quota-pools.ts';
 import { SafetyLogScanner } from './safety-scanner.ts';
 import { SqliteTrajectoryLedger } from './sqlite-ledger.ts';
 import { extractTrajectoryStepMetrics, summarizeSessionSteps } from './step-metrics.ts';
-import { readTranscriptSteps } from './transcript-reader.ts';
+import { readTranscriptSteps, resolveSafeTranscriptPath } from './transcript-reader.ts';
 import type {
   AgentDescriptor,
   DashboardSnapshot,
@@ -66,7 +66,8 @@ export class UsageAggregator {
         // Fall back to local transcript.jsonl when trajectory isn't loaded in LS memory
       }
     }
-    const txPath = join(this.brainDir, sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+    const txPath = resolveSafeTranscriptPath(this.brainDir, sessionId);
+    if (!txPath) return [];
     return readTranscriptSteps(txPath, agent, dynamicMap);
   }
 

@@ -1,0 +1,19 @@
+{
+  "_comment": "Reference API-equivalent list rates (USD per 1M tokens) as of 2026-12-01. Copy into ~/.gemini/antigravity/plugin_data/agy-usage-monitor/pricing.json (or point AGY_USAGE_MONITOR_PRICING_FILE at a JSON file) to customize rates without rebuilding.",
+  "effectiveDate": "2026-12-01",
+  "models": {
+    "gemini-4-carbon": { "input": 4.0, "cacheRead": 0.4, "output": 20.0, "family": "gemini", "label": "Gemini 4 Carbon" },
+    "gemini-4-neon": { "input": 3.0, "cacheRead": 0.3, "output": 15.0, "family": "gemini", "label": "Gemini 4 Neon" },
+    "gemini-4-hydrogen": { "input": 1.5, "cacheRead": 0.15, "output": 7.5, "family": "gemini", "label": "Gemini 4 Hydrogen" },
+    "gemini-4-argon": { "input": 1.5, "cacheRead": 0.15, "output": 7.5, "family": "gemini", "label": "Gemini 4 Argon" },
+    "gemini-3.8-flash": { "input": 0.3, "cacheRead": 0.03, "output": 2.5, "family": "gemini", "label": "Gemini 3.8 Flash" },
+    "gemini-flash-worker": { "input": 0.15, "cacheRead": 0.015, "output": 0.6, "family": "gemini", "label": "Gemini Flash Worker" },
+    "gemini-pro-orchestrator-carbon": { "input": 4.0, "cacheRead": 0.4, "output": 20.0, "family": "gemini", "label": "Orchestrator (Carbon)" },
+    "gemini-pro-orchestrator": { "input": 3.0, "cacheRead": 0.3, "output": 15.0, "family": "gemini", "label": "Orchestrator" },
+    "claude-opus-5-5": { "input": 15.0, "cacheRead": 1.5, "output": 75.0, "family": "claude", "label": "Claude Opus 5.5" },
+    "claude-sonnet-5-5": { "input": 3.0, "cacheRead": 0.3, "output": 15.0, "family": "claude", "label": "Claude Sonnet 5.5" },
+    "claude-opus-4-5": { "input": 15.0, "cacheRead": 1.5, "output": 75.0, "family": "claude", "label": "Claude Opus 4.5" },
+    "claude-sonnet-4-5": { "input": 3.0, "cacheRead": 0.3, "output": 15.0, "family": "claude", "label": "Claude Sonnet 4.5" },
+    "gpt-5": { "input": 2.5, "cacheRead": 0.25, "output": 10.0, "family": "gpt", "label": "GPT-5" }
+  }
+}

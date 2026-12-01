@@ -140,7 +140,7 @@ describe('quota-pools & even-pace marker', () => {
     assert.equal(gemini.weekly?.remainingPct, 50.1);
     assert.equal(gemini.remainingPct, 50.1);
     assert.equal(gemini.buckets.length, 2);
-    assert.equal(gemini.models.some((m) => /argon/i.test(m)), false);
+    assert.equal(gemini.models.some((m) => /argon/i.test(m)), true);
 
     const claude = pools.find((p) => p.poolId === 'claude-gpt');
     assert.ok(claude);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverSafetyLogPaths, SafetyLogScanner } from '../src/core/safety-scanner.ts';
+import { discoverSafetyLogPaths, parseGlogTimestampMs, SafetyLogScanner } from '../src/core/safety-scanner.ts';
 
 describe('safety-scanner cross-platform discovery & incremental parsing', () => {
   it('uses ~/Library/Logs/Antigravity/language_server.log on macOS and skips cli.log symlink', () => {
@@ -120,5 +120,13 @@ describe('safety-scanner cross-platform discovery & incremental parsing', () => 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('handles Dec 31 -> Jan 1 year rollover in glog timestamps', () => {
+    const jan1Now = new Date(2027, 0, 1, 0, 5, 0).getTime();
+    const parsed = new Date(parseGlogTimestampMs('12', '31', '23', '59', '00', jan1Now));
+    assert.equal(parsed.getFullYear(), 2026);
+    assert.equal(parsed.getMonth(), 11);
+    assert.equal(parsed.getDate(), 31);
   });
 });

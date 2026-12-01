@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { readTranscriptSteps } from './transcript-reader.ts';
+import { readTranscriptSteps, resolveSafeTranscriptPath } from './transcript-reader.ts';
 import { summarizeSessionSteps } from './step-metrics.ts';
 import type { ModelIdentity, SessionSummaryRecord } from './types.ts';
 
@@ -38,8 +38,15 @@ export interface CachedSessionMetrics {
 }
 
 interface LedgerCacheFile {
-  version: 2;
+  version: 3;
   sessions: Record<string, CachedSessionMetrics>;
+}
+
+interface SnapshotMemo {
+  stamp: string;
+  roots: SessionSummaryRecord[];
+  allById: Map<string, SessionSummaryRecord>;
+  childrenByParent: Map<string, SessionSummaryRecord[]>;
 }
 
 function parseWorkspaceName(uris: string): string {
@@ -69,6 +76,7 @@ export class SqliteTrajectoryLedger {
   private readonly brainDir: string;
   private readonly cachePath: string;
   private cache: LedgerCacheFile;
+  private lastMemo: SnapshotMemo | null = null;
 
   constructor(options: { dbPath?: string; brainDir?: string; dataDir?: string } = {}) {
     const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
@@ -85,14 +93,26 @@ export class SqliteTrajectoryLedger {
     try {
       if (existsSync(this.cachePath)) {
         const parsed = JSON.parse(readFileSync(this.cachePath, 'utf8')) as LedgerCacheFile;
-        if (parsed?.version === 2 && parsed.sessions && typeof parsed.sessions === 'object') {
+        if (parsed?.version === 3 && parsed.sessions && typeof parsed.sessions === 'object') {
           return parsed;
         }
       }
     } catch {
       // Fall back to clean cache
     }
-    return { version: 2, sessions: {} };
+    return { version: 3, sessions: {} };
+  }
+
+  private getDbStamp(mapSize: number): string | null {
+    if (!existsSync(this.dbPath)) return null;
+    try {
+      const dbMtime = statSync(this.dbPath).mtimeMs;
+      const walPath = `${this.dbPath}-wal`;
+      const walMtime = existsSync(walPath) ? statSync(walPath).mtimeMs : 0;
+      return `${dbMtime}:${walMtime}:${mapSize}`;
+    } catch {
+      return null;
+    }
   }
 
   saveCache(): void {
@@ -124,7 +144,18 @@ export class SqliteTrajectoryLedger {
     const childrenByParent = new Map<string, SessionSummaryRecord[]>();
 
     if (!existsSync(this.dbPath)) {
+      this.lastMemo = null;
       return { sqliteConnected: false, roots: [], allById, childrenByParent };
+    }
+
+    const stamp = this.getDbStamp(dynamicModelMap?.size ?? 0);
+    if (stamp && this.lastMemo && this.lastMemo.stamp === stamp) {
+      return {
+        sqliteConnected: true,
+        roots: this.lastMemo.roots,
+        allById: this.lastMemo.allById,
+        childrenByParent: this.lastMemo.childrenByParent,
+      };
     }
 
     let rows: RawSummaryRow[] = [];
@@ -174,8 +205,8 @@ export class SqliteTrajectoryLedger {
 
       let cached = this.cache.sessions[id];
       if (!cached || cached.stepCount !== stepCount || cached.lastModifiedMs !== lastModifiedMs) {
-        const txPath = join(this.brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
-        if (existsSync(txPath)) {
+        const txPath = resolveSafeTranscriptPath(this.brainDir, id);
+        if (txPath && existsSync(txPath)) {
           const steps = readTranscriptSteps(
             txPath,
             {
@@ -247,6 +278,9 @@ export class SqliteTrajectoryLedger {
     }
 
     roots.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+    if (stamp) {
+      this.lastMemo = { stamp, roots, allById, childrenByParent };
+    }
     return { sqliteConnected: true, roots, allById, childrenByParent };
   }
 }

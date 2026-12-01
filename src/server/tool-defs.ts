@@ -1,8 +1,14 @@
+import { UUID_RE } from '../core/transcript-reader.ts';
 import type { DashboardSnapshot, QuotaPoolSummary } from '../core/types.ts';
 import { fmtDurationSec, formatQuotaHeadline } from '../ui/format.ts';
 
 export const APP_RESOURCE_URI = 'ui://agy-usage-monitor/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+const CONVERSATION_ID_SCHEMA = {
+  type: 'string',
+  pattern: UUID_RE.source,
+  description: 'Optional conversation UUID to inspect.',
+};
 
 export function formatDynamicMonitorTitle(quotaPools: QuotaPoolSummary[] = []): string {
   const headline = formatQuotaHeadline(quotaPools);
@@ -19,7 +25,7 @@ export function getToolDefinitions(dynamicTitle = 'Usage Monitor') {
       inputSchema: {
         type: 'object',
         properties: {
-          conversationId: { type: 'string', description: 'Optional conversation UUID to inspect.' },
+          conversationId: CONVERSATION_ID_SCHEMA,
           range: {
             type: 'string',
             enum: ['1d', '7d', '14d', '30d', 'all'],
@@ -53,7 +59,7 @@ export function getToolDefinitions(dynamicTitle = 'Usage Monitor') {
       inputSchema: {
         type: 'object',
         properties: {
-          conversationId: { type: 'string' },
+          conversationId: CONVERSATION_ID_SCHEMA,
           range: { type: 'string', enum: ['1d', '7d', '14d', '30d', 'all'] },
           agentFilter: { type: 'string' },
         },
@@ -68,7 +74,7 @@ export function getToolDefinitions(dynamicTitle = 'Usage Monitor') {
       inputSchema: {
         type: 'object',
         properties: {
-          conversationId: { type: 'string' },
+          conversationId: CONVERSATION_ID_SCHEMA,
           range: { type: 'string', enum: ['1d', '7d', '14d', '30d', 'all'] },
           agentFilter: { type: 'string' },
         },

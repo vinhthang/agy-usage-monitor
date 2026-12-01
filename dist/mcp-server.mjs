@@ -1,12 +1,12 @@
 // src/core/aggregator.ts
-import { homedir as homedir4 } from "node:os";
-import { join as join4 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { join as join5 } from "node:path";
 
 // src/ui/format.ts
 function fmtDurationSec(sec) {
   if (sec === null || sec === void 0 || !Number.isFinite(sec)) return "\u2014";
   const s = Math.max(0, Math.round(sec));
-  if (s > 0 && s < 60) return "1m";
+  if (s < 60) return `${s}s`;
   const d = Math.floor(s / 86400);
   const h = Math.floor(s % 86400 / 3600);
   const m = Math.floor(s % 3600 / 60);
@@ -367,20 +367,69 @@ var LsClient = class {
 };
 
 // src/core/pricing.ts
-var MODEL_PRICING_TABLE = {
-  "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 12, family: "gemini", label: "Gemini 4 Neon" },
-  "gemini-4-carbon": { input: 1.5, cacheRead: 0.15, output: 10, family: "gemini", label: "Gemini 4 Carbon" },
-  "gemini-4-hydrogen": { input: 0.3, cacheRead: 0.03, output: 2.5, family: "gemini", label: "Gemini 4 Hydrogen" },
+import { existsSync as existsSync2, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+var DEFAULT_MODEL_PRICING_TABLE = {
+  "gemini-4-carbon": { input: 4, cacheRead: 0.4, output: 20, family: "gemini", label: "Gemini 4 Carbon" },
+  "gemini-4-neon": { input: 3, cacheRead: 0.3, output: 15, family: "gemini", label: "Gemini 4 Neon" },
+  "gemini-4-hydrogen": { input: 1.5, cacheRead: 0.15, output: 7.5, family: "gemini", label: "Gemini 4 Hydrogen" },
+  "gemini-4-argon": { input: 1.5, cacheRead: 0.15, output: 7.5, family: "gemini", label: "Gemini 4 Argon" },
   "gemini-3.8-flash": { input: 0.3, cacheRead: 0.03, output: 2.5, family: "gemini", label: "Gemini 3.8 Flash" },
   "gemini-flash-worker": { input: 0.15, cacheRead: 0.015, output: 0.6, family: "gemini", label: "Gemini Flash Worker" },
-  "gemini-pro-orchestrator": { input: 2, cacheRead: 0.2, output: 12, family: "gemini", label: "Orchestrator" },
+  "gemini-pro-orchestrator-carbon": { input: 4, cacheRead: 0.4, output: 20, family: "gemini", label: "Orchestrator (Carbon)" },
+  "gemini-pro-orchestrator": { input: 3, cacheRead: 0.3, output: 15, family: "gemini", label: "Orchestrator" },
   "claude-opus-5-5": { input: 15, cacheRead: 1.5, output: 75, family: "claude", label: "Claude Opus 5.5" },
   "claude-sonnet-5-5": { input: 3, cacheRead: 0.3, output: 15, family: "claude", label: "Claude Sonnet 5.5" },
   "claude-opus-4-5": { input: 15, cacheRead: 1.5, output: 75, family: "claude", label: "Claude Opus 4.5" },
   "claude-sonnet-4-5": { input: 3, cacheRead: 0.3, output: 15, family: "claude", label: "Claude Sonnet 4.5" },
   "gpt-5": { input: 2.5, cacheRead: 0.25, output: 10, family: "gpt", label: "GPT-5" }
 };
-var KNOWN_PREFIXES = Object.keys(MODEL_PRICING_TABLE).sort((a, b) => b.length - a.length);
+var DEFAULT_PREFIXES = Object.keys(DEFAULT_MODEL_PRICING_TABLE).sort((a, b) => b.length - a.length);
+var cachedOverrides = null;
+function defaultPricingOverridePath() {
+  const envFile = String(process.env.AGY_USAGE_MONITOR_PRICING_FILE || "").trim();
+  if (envFile) return envFile;
+  const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join2(homedir2(), ".gemini");
+  const dataDir = process.env.AGY_USAGE_MONITOR_DATA_DIR || join2(geminiDir, "antigravity", "plugin_data", "agy-usage-monitor");
+  return join2(dataDir, "pricing.json");
+}
+function normalizeOverrideEntry(id, val) {
+  if (!val || typeof val !== "object") return null;
+  const v = val;
+  if (!Number.isFinite(v.input) || !Number.isFinite(v.cacheRead) || !Number.isFinite(v.output)) return null;
+  const fam = v.family === "claude" || v.family === "gpt" || v.family === "gemini" ? v.family : detectFamily(id);
+  const safeFamily = fam === "unknown" ? "gemini" : fam;
+  return {
+    input: Math.max(0, Number(v.input)),
+    cacheRead: Math.max(0, Number(v.cacheRead)),
+    output: Math.max(0, Number(v.output)),
+    family: safeFamily,
+    label: typeof v.label === "string" && v.label.trim() ? v.label.trim() : id
+  };
+}
+function loadPricingOverrides(customFilePath) {
+  const filePath = customFilePath || defaultPricingOverridePath();
+  if (!filePath || !existsSync2(filePath)) return {};
+  try {
+    const mtimeMs = statSync2(filePath).mtimeMs;
+    if (cachedOverrides && cachedOverrides.path === filePath && cachedOverrides.mtimeMs === mtimeMs) {
+      return cachedOverrides.table;
+    }
+    const parsed = JSON.parse(readFileSync2(filePath, "utf8"));
+    const rawMap = parsed?.models && typeof parsed.models === "object" ? parsed.models : parsed;
+    const out = {};
+    for (const [k, v] of Object.entries(rawMap || {})) {
+      const key = k.trim().toLowerCase().replace(/^models\//, "");
+      const normalized = key ? normalizeOverrideEntry(key, v) : null;
+      if (normalized) out[key] = normalized;
+    }
+    cachedOverrides = { path: filePath, mtimeMs, table: out };
+    return out;
+  } catch {
+    return {};
+  }
+}
 function buildDynamicModelMap(configs = []) {
   const map = /* @__PURE__ */ new Map();
   for (const cfg of configs) {
@@ -402,15 +451,8 @@ function detectFamily(lowerId) {
 }
 function classifyModelId(rawOrId, customLabel) {
   const clean = String(rawOrId || "").trim();
-  const lower = clean.toLowerCase();
-  const family = detectFamily(lower);
   const label = customLabel && customLabel.trim() ? customLabel.trim() : clean || "Unknown";
-  return {
-    rawModel: clean,
-    modelId: clean || "unknown",
-    label,
-    family
-  };
+  return { rawModel: clean, modelId: clean || "unknown", label, family: detectFamily(clean.toLowerCase()) };
 }
 function extractEffortSuffix(normalized) {
   if (/(?:^|[-_])xhigh$/.test(normalized)) return " (XHigh)";
@@ -419,40 +461,40 @@ function extractEffortSuffix(normalized) {
   if (/(?:^|[-_])low$/.test(normalized)) return " (Low)";
   return "";
 }
+function matchTableRate(normalized, table, prefixes) {
+  if (table[normalized]) return table[normalized];
+  for (const prefix of prefixes) {
+    if (normalized === prefix || normalized.startsWith(`${prefix}-`) || normalized.startsWith(`${prefix}_`)) {
+      return table[prefix];
+    }
+  }
+  return null;
+}
 function resolveModelIdentity(rawModel, dynamicMap) {
   const raw = String(rawModel || "").trim();
-  if (!raw) {
-    return { rawModel: "", modelId: "unknown", label: "Unknown", family: "unknown" };
-  }
+  if (!raw) return { rawModel: "", modelId: "unknown", label: "Unknown", family: "unknown" };
   const hit = dynamicMap?.get(raw);
   if (hit) return hit;
   const normalized = raw.toLowerCase().replace(/^models\//, "");
-  if (dynamicMap?.has(normalized)) {
-    return dynamicMap.get(normalized);
+  if (dynamicMap?.has(normalized)) return dynamicMap.get(normalized);
+  const overrides = loadPricingOverrides();
+  const overrideRate = matchTableRate(normalized, overrides, Object.keys(overrides).sort((a, b) => b.length - a.length));
+  if (overrideRate) {
+    return { rawModel: raw, modelId: normalized, label: `${overrideRate.label}${extractEffortSuffix(normalized)}`, family: overrideRate.family };
   }
-  for (const prefix of KNOWN_PREFIXES) {
-    if (normalized === prefix || normalized.startsWith(`${prefix}-`) || normalized.startsWith(`${prefix}_`)) {
-      const rate = MODEL_PRICING_TABLE[prefix];
-      return {
-        rawModel: raw,
-        modelId: normalized,
-        label: `${rate.label}${extractEffortSuffix(normalized)}`,
-        family: rate.family
-      };
-    }
+  const defaultRate = matchTableRate(normalized, DEFAULT_MODEL_PRICING_TABLE, DEFAULT_PREFIXES);
+  if (defaultRate) {
+    return { rawModel: raw, modelId: normalized, label: `${defaultRate.label}${extractEffortSuffix(normalized)}`, family: defaultRate.family };
   }
   return classifyModelId(raw);
 }
 function findModelPricing(modelId) {
   const normalized = String(modelId || "").trim().toLowerCase().replace(/^models\//, "");
   if (!normalized) return null;
-  if (MODEL_PRICING_TABLE[normalized]) return MODEL_PRICING_TABLE[normalized];
-  for (const prefix of KNOWN_PREFIXES) {
-    if (normalized === prefix || normalized.startsWith(`${prefix}-`) || normalized.startsWith(`${prefix}_`)) {
-      return MODEL_PRICING_TABLE[prefix];
-    }
-  }
-  return null;
+  const overrides = loadPricingOverrides();
+  const hit = matchTableRate(normalized, overrides, Object.keys(overrides).sort((a, b) => b.length - a.length));
+  if (hit) return hit;
+  return matchTableRate(normalized, DEFAULT_MODEL_PRICING_TABLE, DEFAULT_PREFIXES);
 }
 function estimateStepCostUsd(modelId, uncachedInputTokens, cacheReadTokens, outputTokens) {
   const rate = findModelPricing(modelId);
@@ -463,15 +505,8 @@ function estimateStepCostUsd(modelId, uncachedInputTokens, cacheReadTokens, outp
   const inputUsd = uncached / 1e6 * rate.input;
   const cacheReadUsd = cached / 1e6 * rate.cacheRead;
   const outputUsd = out / 1e6 * rate.output;
-  const uncachedEquivalent = cached / 1e6 * rate.input;
-  const cacheSavedUsd = Math.max(0, uncachedEquivalent - cacheReadUsd);
-  return {
-    totalUsd: inputUsd + cacheReadUsd + outputUsd,
-    inputUsd,
-    cacheReadUsd,
-    outputUsd,
-    cacheSavedUsd
-  };
+  const cacheSavedUsd = Math.max(0, cached / 1e6 * rate.input - cacheReadUsd);
+  return { totalUsd: inputUsd + cacheReadUsd + outputUsd, inputUsd, cacheReadUsd, outputUsd, cacheSavedUsd };
 }
 
 // src/core/quota-pools.ts
@@ -544,7 +579,7 @@ function parseSummaryBucket(raw, nowMs) {
 function parseGroupModels(description) {
   const clean = String(description || "").replace(/^Models within this group:\s*/i, "").trim();
   if (!clean) return [];
-  return clean.split(",").map((s) => s.trim()).filter((m) => m && !/argon/i.test(m));
+  return clean.split(",").map((s) => s.trim()).filter(Boolean);
 }
 function buildQuotaPoolsFromSummary(rawSummary, nowMs = Date.now()) {
   const groups = rawSummary?.response?.groups;
@@ -646,9 +681,9 @@ function buildQuotaPools(configs = [], nowMs = Date.now()) {
 }
 
 // src/core/safety-scanner.ts
-import { closeSync, existsSync as existsSync2, fstatSync, openSync, readdirSync as readdirSync2, readSync, statSync as statSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join2 } from "node:path";
+import { closeSync, existsSync as existsSync3, fstatSync, openSync, readdirSync as readdirSync2, readSync, statSync as statSync3 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join3 } from "node:path";
 var MAX_CLI_LOG_FILES = 8;
 var MAX_INITIAL_TAIL_BYTES = 8 * 1024 * 1024;
 var MAX_RECENT_EVENTS = 25;
@@ -670,43 +705,46 @@ function parseDurationMs(rawVal, unit) {
   if (u === "s") return n * 1e3;
   return null;
 }
-function parseGlogTimestampMs(mm, dd, hh, mi, ss) {
-  const now = /* @__PURE__ */ new Date();
-  const yr = now.getFullYear();
-  const d = new Date(yr, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
-  return Number.isFinite(d.getTime()) ? d.getTime() : Date.now();
+function parseGlogTimestampMs(mm, dd, hh, mi, ss, nowMs = Date.now()) {
+  const now = new Date(nowMs);
+  let yr = now.getFullYear();
+  let d = new Date(yr, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+  if (d.getTime() - nowMs > 864e5) {
+    d = new Date(yr - 1, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+  }
+  return Number.isFinite(d.getTime()) ? d.getTime() : nowMs;
 }
 function discoverSafetyLogPaths(options = {}) {
   const platform = options.platform ?? process.platform;
-  const home = options.homeDir ?? homedir2();
+  const home = options.homeDir ?? homedir3();
   const env = options.env ?? process.env;
   const sources = [];
   const seen = /* @__PURE__ */ new Set();
   const pushIfExists = (filePath, source) => {
     if (!filePath || seen.has(filePath)) return;
-    if (existsSync2(filePath)) {
+    if (existsSync3(filePath)) {
       seen.add(filePath);
       sources.push({ path: filePath, source });
     }
   };
   if (platform === "darwin") {
-    pushIfExists(join2(home, "Library", "Logs", "Antigravity", "language_server.log"), "desktop");
+    pushIfExists(join3(home, "Library", "Logs", "Antigravity", "language_server.log"), "desktop");
   } else if (platform === "win32") {
-    if (env.APPDATA) pushIfExists(join2(env.APPDATA, "Antigravity", "logs", "language_server.log"), "desktop");
+    if (env.APPDATA) pushIfExists(join3(env.APPDATA, "Antigravity", "logs", "language_server.log"), "desktop");
     if (env.LOCALAPPDATA) {
-      pushIfExists(join2(env.LOCALAPPDATA, "Antigravity", "logs", "language_server.log"), "desktop");
+      pushIfExists(join3(env.LOCALAPPDATA, "Antigravity", "logs", "language_server.log"), "desktop");
     }
   } else {
-    pushIfExists(join2(home, ".config", "Antigravity", "logs", "language_server.log"), "desktop");
+    pushIfExists(join3(home, ".config", "Antigravity", "logs", "language_server.log"), "desktop");
   }
-  const geminiBase = env.ANTIGRAVITY_GEMINI_DIR || join2(home, ".gemini");
-  const cliLogDir = join2(geminiBase, "antigravity", "log");
-  if (existsSync2(cliLogDir)) {
+  const geminiBase = env.ANTIGRAVITY_GEMINI_DIR || join3(home, ".gemini");
+  const cliLogDir = join3(geminiBase, "antigravity", "log");
+  if (existsSync3(cliLogDir)) {
     try {
       const cliFiles = readdirSync2(cliLogDir).filter((name) => /^cli-.*\.log$/i.test(name)).map((name) => {
-        const full = join2(cliLogDir, name);
+        const full = join3(cliLogDir, name);
         try {
-          return { full, mtimeMs: statSync2(full).mtimeMs };
+          return { full, mtimeMs: statSync3(full).mtimeMs };
         } catch {
           return null;
         }
@@ -756,7 +794,7 @@ var SafetyLogScanner = class {
     };
   }
   scanFile(src) {
-    if (!existsSync2(src.path)) return;
+    if (!existsSync3(src.path)) return;
     let fd = null;
     try {
       fd = openSync(src.path, "r");
@@ -872,21 +910,59 @@ var SafetyLogScanner = class {
 };
 
 // src/core/sqlite-ledger.ts
-import { existsSync as existsSync4, mkdirSync, readFileSync as readFileSync3, renameSync, writeFileSync } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { dirname, join as join3 } from "node:path";
+import { existsSync as existsSync5, mkdirSync, readFileSync as readFileSync3, renameSync, statSync as statSync4, writeFileSync } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname, join as join4 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // src/core/transcript-reader.ts
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
-function readTranscriptSteps(transcriptPath, agent, dynamicModelMap) {
-  if (!transcriptPath || !existsSync3(transcriptPath)) return [];
-  let text = "";
+import { closeSync as closeSync2, existsSync as existsSync4, fstatSync as fstatSync2, openSync as openSync2, readSync as readSync2 } from "node:fs";
+import { resolve, sep } from "node:path";
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+function isValidConversationId(raw) {
+  return typeof raw === "string" && UUID_RE.test(raw.trim());
+}
+function resolveSafeTranscriptPath(brainDir, conversationId) {
+  if (!isValidConversationId(conversationId)) return null;
+  const root = resolve(brainDir);
+  const full = resolve(root, conversationId.trim(), ".system_generated", "logs", "transcript.jsonl");
+  if (!full.startsWith(`${root}${sep}`)) return null;
+  return full;
+}
+function readBoundedTailUtf8(filePath, maxBytes) {
+  let fd = null;
   try {
-    text = readFileSync2(transcriptPath, "utf8");
+    fd = openSync2(filePath, "r");
+    const size = fstatSync2(fd).size;
+    if (size <= 0) return "";
+    const cap = Math.max(1, maxBytes);
+    const start = size > cap ? size - cap : 0;
+    const toRead = size - start;
+    const buf = Buffer.allocUnsafe(toRead);
+    const readBytes = readSync2(fd, buf, 0, toRead, start);
+    let text = buf.subarray(0, readBytes).toString("utf8");
+    if (start > 0) {
+      const nl = text.indexOf("\n");
+      if (nl === -1) return "";
+      text = text.slice(nl + 1);
+    }
+    return text;
   } catch {
-    return [];
+    return "";
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync2(fd);
+      } catch {
+      }
+    }
   }
+}
+function readTranscriptSteps(transcriptPath, agent, dynamicModelMap, options = {}) {
+  if (!transcriptPath || !existsSync4(transcriptPath)) return [];
+  const text = readBoundedTailUtf8(transcriptPath, options.maxBytes ?? MAX_TRANSCRIPT_BYTES);
+  if (!text) return [];
   const rows = [];
   let prevContextTokens = 0;
   const lines = text.split("\n");
@@ -1115,26 +1191,38 @@ var SqliteTrajectoryLedger = class {
   brainDir;
   cachePath;
   cache;
+  lastMemo = null;
   constructor(options = {}) {
-    const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join3(homedir3(), ".gemini");
-    const agyDir = join3(geminiDir, "antigravity");
-    this.dbPath = options.dbPath || join3(agyDir, "conversation_summaries.db");
-    this.brainDir = options.brainDir || join3(agyDir, "brain");
-    const dataDir = options.dataDir || process.env.AGY_USAGE_MONITOR_DATA_DIR || join3(agyDir, "plugin_data", "agy-usage-monitor");
-    this.cachePath = join3(dataDir, "ledger-cache.json");
+    const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join4(homedir4(), ".gemini");
+    const agyDir = join4(geminiDir, "antigravity");
+    this.dbPath = options.dbPath || join4(agyDir, "conversation_summaries.db");
+    this.brainDir = options.brainDir || join4(agyDir, "brain");
+    const dataDir = options.dataDir || process.env.AGY_USAGE_MONITOR_DATA_DIR || join4(agyDir, "plugin_data", "agy-usage-monitor");
+    this.cachePath = join4(dataDir, "ledger-cache.json");
     this.cache = this.loadCache();
   }
   loadCache() {
     try {
-      if (existsSync4(this.cachePath)) {
+      if (existsSync5(this.cachePath)) {
         const parsed = JSON.parse(readFileSync3(this.cachePath, "utf8"));
-        if (parsed?.version === 2 && parsed.sessions && typeof parsed.sessions === "object") {
+        if (parsed?.version === 3 && parsed.sessions && typeof parsed.sessions === "object") {
           return parsed;
         }
       }
     } catch {
     }
-    return { version: 2, sessions: {} };
+    return { version: 3, sessions: {} };
+  }
+  getDbStamp(mapSize) {
+    if (!existsSync5(this.dbPath)) return null;
+    try {
+      const dbMtime = statSync4(this.dbPath).mtimeMs;
+      const walPath = `${this.dbPath}-wal`;
+      const walMtime = existsSync5(walPath) ? statSync4(walPath).mtimeMs : 0;
+      return `${dbMtime}:${walMtime}:${mapSize}`;
+    } catch {
+      return null;
+    }
   }
   saveCache() {
     try {
@@ -1154,8 +1242,18 @@ var SqliteTrajectoryLedger = class {
   listSessions(dynamicModelMap) {
     const allById = /* @__PURE__ */ new Map();
     const childrenByParent = /* @__PURE__ */ new Map();
-    if (!existsSync4(this.dbPath)) {
+    if (!existsSync5(this.dbPath)) {
+      this.lastMemo = null;
       return { sqliteConnected: false, roots: [], allById, childrenByParent };
+    }
+    const stamp = this.getDbStamp(dynamicModelMap?.size ?? 0);
+    if (stamp && this.lastMemo && this.lastMemo.stamp === stamp) {
+      return {
+        sqliteConnected: true,
+        roots: this.lastMemo.roots,
+        allById: this.lastMemo.allById,
+        childrenByParent: this.lastMemo.childrenByParent
+      };
     }
     let rows = [];
     let db = null;
@@ -1200,8 +1298,8 @@ var SqliteTrajectoryLedger = class {
       const parentId = String(r.mapped_parent_id || r.parent_conversation_id || "").trim();
       let cached = this.cache.sessions[id];
       if (!cached || cached.stepCount !== stepCount || cached.lastModifiedMs !== lastModifiedMs) {
-        const txPath = join3(this.brainDir, id, ".system_generated", "logs", "transcript.jsonl");
-        if (existsSync4(txPath)) {
+        const txPath = resolveSafeTranscriptPath(this.brainDir, id);
+        if (txPath && existsSync5(txPath)) {
           const steps = readTranscriptSteps(
             txPath,
             {
@@ -1268,6 +1366,9 @@ var SqliteTrajectoryLedger = class {
       }
     }
     roots.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+    if (stamp) {
+      this.lastMemo = { stamp, roots, allById, childrenByParent };
+    }
     return { sqliteConnected: true, roots, allById, childrenByParent };
   }
 };
@@ -1281,8 +1382,8 @@ var UsageAggregator = class {
   safetyScanner;
   brainDir;
   constructor(options = {}) {
-    const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join4(homedir4(), ".gemini");
-    this.brainDir = options.brainDir || join4(geminiDir, "antigravity", "brain");
+    const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join5(homedir5(), ".gemini");
+    this.brainDir = options.brainDir || join5(geminiDir, "antigravity", "brain");
     this.lsClient = options.lsClient || new LsClient();
     this.ledger = options.ledger || new SqliteTrajectoryLedger({ brainDir: this.brainDir, dataDir: options.dataDir });
     this.safetyScanner = options.safetyScanner || new SafetyLogScanner();
@@ -1298,7 +1399,8 @@ var UsageAggregator = class {
       } catch {
       }
     }
-    const txPath = join4(this.brainDir, sessionId, ".system_generated", "logs", "transcript.jsonl");
+    const txPath = resolveSafeTranscriptPath(this.brainDir, sessionId);
+    if (!txPath) return [];
     return readTranscriptSteps(txPath, agent, dynamicMap);
   }
   async getSnapshot(query = {}) {
@@ -1424,13 +1526,18 @@ var UsageAggregator = class {
 };
 
 // src/server/mcp-stdio.ts
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { dirname as dirname2, join as join5 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
+import { dirname as dirname2, join as join6 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/server/tool-defs.ts
 var APP_RESOURCE_URI = "ui://agy-usage-monitor/app.html";
 var APP_MIME_TYPE = "text/html;profile=mcp-app";
+var CONVERSATION_ID_SCHEMA = {
+  type: "string",
+  pattern: UUID_RE.source,
+  description: "Optional conversation UUID to inspect."
+};
 function formatDynamicMonitorTitle(quotaPools = []) {
   const headline = formatQuotaHeadline(quotaPools);
   return headline.text ? `Usage Monitor \xB7 ${headline.text}` : "Usage Monitor";
@@ -1444,7 +1551,7 @@ function getToolDefinitions(dynamicTitle = "Usage Monitor") {
       inputSchema: {
         type: "object",
         properties: {
-          conversationId: { type: "string", description: "Optional conversation UUID to inspect." },
+          conversationId: CONVERSATION_ID_SCHEMA,
           range: {
             type: "string",
             enum: ["1d", "7d", "14d", "30d", "all"],
@@ -1478,7 +1585,7 @@ function getToolDefinitions(dynamicTitle = "Usage Monitor") {
       inputSchema: {
         type: "object",
         properties: {
-          conversationId: { type: "string" },
+          conversationId: CONVERSATION_ID_SCHEMA,
           range: { type: "string", enum: ["1d", "7d", "14d", "30d", "all"] },
           agentFilter: { type: "string" }
         },
@@ -1493,7 +1600,7 @@ function getToolDefinitions(dynamicTitle = "Usage Monitor") {
       inputSchema: {
         type: "object",
         properties: {
-          conversationId: { type: "string" },
+          conversationId: CONVERSATION_ID_SCHEMA,
           range: { type: "string", enum: ["1d", "7d", "14d", "30d", "all"] },
           agentFilter: { type: "string" }
         },
@@ -1533,9 +1640,9 @@ function defaultAppHtmlPath() {
   const envPath = String(process.env.AGY_USAGE_MONITOR_APP_HTML || "").trim();
   if (envPath) return envPath;
   const here = dirname2(fileURLToPath(import.meta.url));
-  const distSibling = join5(here, "app.html");
-  if (existsSync5(distSibling)) return distSibling;
-  return join5(here, "..", "..", "dist", "app.html");
+  const distSibling = join6(here, "app.html");
+  if (existsSync6(distSibling)) return distSibling;
+  return join6(here, "..", "..", "dist", "app.html");
 }
 var McpStdioServer = class {
   deps;
@@ -1546,7 +1653,7 @@ var McpStdioServer = class {
   }
   readAppHtml() {
     const htmlPath = this.deps.appHtmlPath || defaultAppHtmlPath();
-    if (!existsSync5(htmlPath)) {
+    if (!existsSync6(htmlPath)) {
       return "<!doctype html><html><body><p>AGY Usage Monitor bundle not built. Run npm run build.</p></body></html>";
     }
     return readFileSync4(htmlPath, "utf8");
@@ -1584,7 +1691,7 @@ var McpStdioServer = class {
             tools: { listChanged: true },
             resources: { subscribe: false, listChanged: false }
           },
-          serverInfo: { name: "agy-usage-monitor", version: "0.1.0" }
+          serverInfo: { name: "agy-usage-monitor", version: "0.1.1" }
         });
       }
       if (method === "ping") return ok({});
@@ -1630,6 +1737,9 @@ var McpStdioServer = class {
       if (method === "tools/call") {
         const name = String(req.params?.name || "");
         const args = req.params?.arguments || {};
+        if (args.conversationId !== void 0 && args.conversationId !== "" && !isValidConversationId(args.conversationId)) {
+          return err(-32602, "Invalid conversationId: expected UUID format");
+        }
         if (name === "open_usage_monitor") {
           const snapshot = await this.deps.getSnapshot({
             conversationId: args.conversationId,
@@ -1668,11 +1778,10 @@ var McpStdioServer = class {
   attach(input, output) {
     this.activeOutput = output;
     let buffer = "";
-    let chain = Promise.resolve();
     const processLine = (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
-      chain = chain.then(async () => {
+      void (async () => {
         try {
           const msg = JSON.parse(trimmed);
           const reply = await this.handleRequest(msg);
@@ -1684,7 +1793,7 @@ var McpStdioServer = class {
 `
           );
         }
-      });
+      })();
     };
     input.setEncoding?.("utf8");
     input.on("data", (chunk) => {

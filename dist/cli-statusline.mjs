@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 function fmtDurationSec(sec) {
   if (sec === null || sec === void 0 || !Number.isFinite(sec)) return "\u2014";
   const s = Math.max(0, Math.round(sec));
-  if (s > 0 && s < 60) return "1m";
+  if (s < 60) return `${s}s`;
   const d = Math.floor(s / 86400);
   const h = Math.floor(s % 86400 / 3600);
   const m = Math.floor(s % 3600 / 60);

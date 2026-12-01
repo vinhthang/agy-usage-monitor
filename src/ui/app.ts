@@ -49,7 +49,7 @@ const state: UiState = {
   modalIndex: 0,
 };
 
-const app = new App({ name: 'AGY Usage Monitor', version: '0.1.0' }, {});
+const app = new App({ name: 'AGY Usage Monitor', version: '0.1.1' }, {});
 let inFlightPoll: Promise<void> | null = null;
 const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 

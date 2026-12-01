@@ -170,11 +170,12 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
       ]);
 
       assert.equal(replies.length, 6);
+      const byId = (reqId: number) => replies.find((r) => r.id === reqId);
 
-      const initRes = replies[0].result as { capabilities: { tools: { listChanged: boolean } } };
+      const initRes = byId(1)?.result as { capabilities: { tools: { listChanged: boolean } } };
       assert.equal(initRes.capabilities.tools.listChanged, true);
 
-      const toolsRes = replies[1].result as {
+      const toolsRes = byId(2)?.result as {
         tools: Array<{ name: string; title?: string; _meta?: Record<string, unknown> }>;
       };
       const openTool = toolsRes.tools.find((t) => t.name === 'open_usage_monitor');
@@ -190,6 +191,12 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
         (pollTool._meta?.ui as { visibility: string[] }).visibility,
         ['app']
       );
+
+      // Rejects invalid non-UUID conversationId with -32602
+      const badReplies = await sendJsonRpcLines(server, [
+        { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'open_usage_monitor', arguments: { conversationId: '../traversal' } } },
+      ]);
+      assert.equal((badReplies[0].error as { code: number }).code, -32602);
 
       // Verify notifications/tools/list_changed fires when quota percentages change
       currentPools = [
@@ -218,11 +225,11 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
       });
       assert.ok(emitted.some((m) => m.method === 'notifications/tools/list_changed'));
 
-      const resRead = replies[3].result as { contents: Array<{ mimeType: string; text: string }> };
+      const resRead = byId(4)?.result as { contents: Array<{ mimeType: string; text: string }> };
       assert.equal(resRead.contents[0].mimeType, 'text/html;profile=mcp-app');
       assert.ok(resRead.contents[0].text.includes('<!doctype html>'));
 
-      const callOpen = replies[4].result as { content: Array<{ text: string }>; structuredContent: { lsConnected: boolean } };
+      const callOpen = byId(5)?.result as { content: Array<{ text: string }>; structuredContent: { lsConnected: boolean } };
       assert.ok(callOpen.content[0].text.includes('Demo Session'));
       assert.equal(callOpen.structuredContent.lsConnected, true);
     } finally {

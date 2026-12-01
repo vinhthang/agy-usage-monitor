@@ -1,9 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  PRICING_EFFECTIVE_DATE,
   resolveModelIdentity,
+  findModelPricing,
   estimateStepCostUsd,
   buildDynamicModelMap,
+  loadPricingOverrides,
 } from '../src/core/pricing.ts';
 import { extractTrajectoryStepMetrics, summarizeSessionSteps } from '../src/core/step-metrics.ts';
 import { buildAnalyticsSummary, exportSessionMarkdown } from '../src/core/analytics.ts';
@@ -49,7 +55,15 @@ describe('pricing & model identity', () => {
     assert.equal(cost, null);
   });
 
-  it('computes accurate USD breakdown and cache savings for known models', () => {
+  it('computes accurate USD breakdown and cache savings for 2026-12-01 rates and supports JSON overrides', () => {
+    assert.equal(PRICING_EFFECTIVE_DATE, '2026-12-01');
+    const carbon = findModelPricing('gemini-4-carbon-high');
+    assert.deepEqual({ input: carbon?.input, output: carbon?.output }, { input: 4.0, output: 20.0 });
+    const neon = findModelPricing('gemini-4-neon-high');
+    assert.deepEqual({ input: neon?.input, output: neon?.output }, { input: 3.0, output: 15.0 });
+    const hydro = findModelPricing('gemini-4-hydrogen-high');
+    assert.deepEqual({ input: hydro?.input, output: hydro?.output }, { input: 1.5, output: 7.5 });
+
     const cost = estimateStepCostUsd('gemini-4-neon-high', 100_000, 900_000, 10_000);
     assert.ok(cost !== null);
     assert.ok(cost.totalUsd > 0);
@@ -58,6 +72,29 @@ describe('pricing & model identity', () => {
       Number((cost.inputUsd + cost.cacheReadUsd + cost.outputUsd).toFixed(8)),
       Number(cost.totalUsd.toFixed(8))
     );
+
+    const dir = mkdtempSync(join(tmpdir(), 'agy-pricing-'));
+    const prevEnv = process.env.AGY_USAGE_MONITOR_PRICING_FILE;
+    try {
+      const cfgPath = join(dir, 'pricing.json');
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          'gemini-4-carbon': { input: 9.0, cacheRead: 0.9, output: 45.0, family: 'gemini', label: 'Carbon Custom' },
+        }),
+        'utf8'
+      );
+      process.env.AGY_USAGE_MONITOR_PRICING_FILE = cfgPath;
+      const loaded = loadPricingOverrides(cfgPath);
+      assert.equal(loaded['gemini-4-carbon']?.input, 9.0);
+      const overridden = findModelPricing('gemini-4-carbon-high');
+      assert.equal(overridden?.input, 9.0);
+      assert.equal(overridden?.output, 45.0);
+    } finally {
+      if (prevEnv === undefined) delete process.env.AGY_USAGE_MONITOR_PRICING_FILE;
+      else process.env.AGY_USAGE_MONITOR_PRICING_FILE = prevEnv;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

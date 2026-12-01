@@ -1,6 +1,22 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { estimateStepCostUsd, resolveModelIdentity } from './pricing.ts';
 import type { AgentDescriptor, AnomalyFlag, ModelIdentity, StepMetricsRow } from './types.ts';
+
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+
+export function isValidConversationId(raw: unknown): boolean {
+  return typeof raw === 'string' && UUID_RE.test(raw.trim());
+}
+
+export function resolveSafeTranscriptPath(brainDir: string, conversationId: string): string | null {
+  if (!isValidConversationId(conversationId)) return null;
+  const root = resolve(brainDir);
+  const full = resolve(root, conversationId.trim(), '.system_generated', 'logs', 'transcript.jsonl');
+  if (!full.startsWith(`${root}${sep}`)) return null;
+  return full;
+}
 
 interface TranscriptLine {
   step_index?: number;
@@ -15,18 +31,46 @@ interface TranscriptLine {
   tool_calls?: Array<{ name?: string; tool_name?: string }>;
 }
 
+function readBoundedTailUtf8(filePath: string, maxBytes: number): string {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, 'r');
+    const size = fstatSync(fd).size;
+    if (size <= 0) return '';
+    const cap = Math.max(1, maxBytes);
+    const start = size > cap ? size - cap : 0;
+    const toRead = size - start;
+    const buf = Buffer.allocUnsafe(toRead);
+    const readBytes = readSync(fd, buf, 0, toRead, start);
+    let text = buf.subarray(0, readBytes).toString('utf8');
+    if (start > 0) {
+      const nl = text.indexOf('\n');
+      if (nl === -1) return '';
+      text = text.slice(nl + 1);
+    }
+    return text;
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close errors on read-only handle
+      }
+    }
+  }
+}
+
 export function readTranscriptSteps(
   transcriptPath: string,
   agent: AgentDescriptor,
-  dynamicModelMap?: ReadonlyMap<string, ModelIdentity>
+  dynamicModelMap?: ReadonlyMap<string, ModelIdentity>,
+  options: { maxBytes?: number } = {}
 ): StepMetricsRow[] {
   if (!transcriptPath || !existsSync(transcriptPath)) return [];
-  let text = '';
-  try {
-    text = readFileSync(transcriptPath, 'utf8');
-  } catch {
-    return [];
-  }
+  const text = readBoundedTailUtf8(transcriptPath, options.maxBytes ?? MAX_TRANSCRIPT_BYTES);
+  if (!text) return [];
 
   const rows: StepMetricsRow[] = [];
   let prevContextTokens = 0;

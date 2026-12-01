@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isValidConversationId } from '../core/transcript-reader.ts';
 import type { DashboardSnapshot, HistoryRange, QuotaPoolSummary } from '../core/types.ts';
 import {
   APP_MIME_TYPE,
@@ -98,7 +99,7 @@ export class McpStdioServer {
             tools: { listChanged: true },
             resources: { subscribe: false, listChanged: false },
           },
-          serverInfo: { name: 'agy-usage-monitor', version: '0.1.0' },
+          serverInfo: { name: 'agy-usage-monitor', version: '0.1.1' },
         });
       }
 
@@ -156,6 +157,10 @@ export class McpStdioServer {
           tab?: string;
         };
 
+        if (args.conversationId !== undefined && args.conversationId !== '' && !isValidConversationId(args.conversationId)) {
+          return err(-32602, 'Invalid conversationId: expected UUID format');
+        }
+
         if (name === 'open_usage_monitor') {
           const snapshot = await this.deps.getSnapshot({
             conversationId: args.conversationId,
@@ -199,12 +204,11 @@ export class McpStdioServer {
   attach(input: NodeJS.ReadableStream, output: NodeJS.WritableStream): void {
     this.activeOutput = output;
     let buffer = '';
-    let chain = Promise.resolve();
 
     const processLine = (line: string) => {
       const trimmed = line.trim();
       if (!trimmed) return;
-      chain = chain.then(async () => {
+      void (async () => {
         try {
           const msg = JSON.parse(trimmed) as JsonRpcRequest;
           const reply = await this.handleRequest(msg);
@@ -214,7 +218,7 @@ export class McpStdioServer {
             `[agy-usage-monitor] invalid JSON-RPC message: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}\n`
           );
         }
-      });
+      })();
     };
 
     input.setEncoding?.('utf8');
