@@ -6,7 +6,9 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type { DashboardSnapshot, HistoryRange, MonitorTab } from '../core/types.ts';
 import { esc } from './format.ts';
-import { renderAnalytics, renderOverview, renderSafety, renderSteps, type ViewState } from './views.ts';
+import { renderSessionModal } from './session-modal.ts';
+import { registerKeyboardShortcuts } from './shortcuts.ts';
+import { renderAnalytics, renderOverview, renderSafety, renderSteps, renderStepsTableBody, type ViewState } from './views.ts';
 
 interface UiState extends ViewState {
   snapshot: DashboardSnapshot | null;
@@ -16,6 +18,9 @@ interface UiState extends ViewState {
   livePoll: boolean;
   copyStatus: string;
   errorMsg: string | null;
+  modalOpen: boolean;
+  modalQuery: string;
+  modalIndex: number;
 }
 
 const state: UiState = {
@@ -31,15 +36,27 @@ const state: UiState = {
   sortDesc: true,
   copyStatus: '',
   errorMsg: null,
+  modalOpen: false,
+  modalQuery: '',
+  modalIndex: 0,
 };
 
 const app = new App({ name: 'AGY Usage Monitor', version: '0.1.0' }, {});
 let inFlightPoll: Promise<void> | null = null;
+const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
 function applyContext(ctx?: McpUiHostContext): void {
   if (!ctx) return;
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+}
+
+function getSessionButtonTitle(snap: DashboardSnapshot): string {
+  if (!state.selectedConversationId) {
+    return snap.activeSession ? `Auto · ${snap.activeSession.title}` : 'Auto (Latest Active)';
+  }
+  const found = snap.sessions.find((s) => s.conversationId === state.selectedConversationId);
+  return found?.title || snap.activeSession?.title || 'Selected Session';
 }
 
 function render(): void {
@@ -51,20 +68,9 @@ function render(): void {
     return;
   }
 
-  const sessionOpts = [
-    `<option value="" ${!state.selectedConversationId ? 'selected' : ''}>Auto (Latest Active)</option>`,
-    ...snap.sessions.slice(0, 40).map(
-      (s) =>
-        `<option value="${esc(s.conversationId)}" ${state.selectedConversationId === s.conversationId ? 'selected' : ''}>${esc(s.title.slice(0, 38))}</option>`
-    ),
-  ].join('');
-
   const agentOpts = [
     `<option value="" ${!state.agentFilter ? 'selected' : ''}>All Agents (${snap.agents.length})</option>`,
-    ...snap.agents.map(
-      (a) =>
-        `<option value="${esc(a.id)}" ${state.agentFilter === a.id ? 'selected' : ''}>${esc(a.name)}</option>`
-    ),
+    ...snap.agents.map((a) => `<option value="${esc(a.id)}" ${state.agentFilter === a.id ? 'selected' : ''}>${esc(a.name)}</option>`),
   ].join('');
 
   const body =
@@ -76,6 +82,14 @@ function render(): void {
           ? renderAnalytics(snap, state)
           : renderSafety(snap);
 
+  const modalHtml = state.modalOpen
+    ? renderSessionModal(snap, {
+        query: state.modalQuery,
+        cursorIndex: state.modalIndex,
+        selectedConversationId: state.selectedConversationId,
+      })
+    : '';
+
   root.innerHTML = `
     <div class="shell">
       <div class="topbar">
@@ -84,33 +98,61 @@ function render(): void {
           <span>AGY Usage Monitor</span>
         </div>
         <div class="controls">
-          <select id="sel-session" title="Select Session">${sessionOpts}</select>
+          <button type="button" id="btn-session-picker" class="session-btn" title="Switch Session (Ctrl+K / Cmd+K)">
+            <span class="session-btn-label">${esc(getSessionButtonTitle(snap))}</span>
+            <kbd class="kbd-hint">${isMac ? '⌘K' : 'Ctrl K'}</kbd>
+          </button>
           <select id="sel-agent" title="Filter Agent">${agentOpts}</select>
-          <button type="button" id="btn-live" class="${state.livePoll ? 'active' : ''}">${state.livePoll ? 'Live 3s' : 'Paused'}</button>
+          <button type="button" id="btn-live" class="${state.livePoll ? 'active' : ''}">${state.livePoll ? 'Auto (3s)' : 'Paused'}</button>
           <button type="button" id="btn-refresh">Refresh</button>
-          <button type="button" id="btn-export">${state.copyStatus || 'Copy .md'}</button>
+          <button type="button" id="btn-export">${state.copyStatus || 'Copy Report'}</button>
         </div>
       </div>
       <div class="tabs">
         ${(['overview', 'steps', 'analytics', 'safety'] as MonitorTab[])
-          .map(
-            (t) =>
-              `<button type="button" class="tab-btn ${state.tab === t ? 'active' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`
-          )
+          .map((t) => `<button type="button" class="tab-btn ${state.tab === t ? 'active' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`)
           .join('')}
       </div>
       ${body}
-    </div>
-  `;
+      ${modalHtml}
+    </div>`;
 
   wireEvents();
+  if (state.modalOpen) {
+    const inp = document.getElementById('session-modal-input') as HTMLInputElement | null;
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(state.modalQuery.length, state.modalQuery.length);
+    }
+  }
+}
+
+function openSessionModal(): void {
+  if (!state.snapshot) return;
+  state.modalOpen = true;
+  state.modalIndex = 0;
+  render();
+  const inp = document.getElementById('session-modal-input') as HTMLInputElement | null;
+  inp?.select();
+}
+
+function closeSessionModal(): void {
+  if (!state.modalOpen) return;
+  state.modalOpen = false;
+  render();
+}
+
+function selectSessionById(id: string): void {
+  state.selectedConversationId = id;
+  state.agentFilter = '';
+  state.modalOpen = false;
+  state.modalQuery = '';
+  render();
+  void pollSnapshot();
 }
 
 function wireEvents(): void {
-  document.getElementById('sel-session')?.addEventListener('change', (e) => {
-    state.selectedConversationId = (e.target as HTMLSelectElement).value;
-    void pollSnapshot();
-  });
+  document.getElementById('btn-session-picker')?.addEventListener('click', () => openSessionModal());
   document.getElementById('sel-agent')?.addEventListener('change', (e) => {
     state.agentFilter = (e.target as HTMLSelectElement).value;
     void pollSnapshot();
@@ -119,12 +161,8 @@ function wireEvents(): void {
     state.livePoll = !state.livePoll;
     render();
   });
-  document.getElementById('btn-refresh')?.addEventListener('click', () => {
-    void pollSnapshot();
-  });
-  document.getElementById('btn-export')?.addEventListener('click', () => {
-    void exportReport();
-  });
+  document.getElementById('btn-refresh')?.addEventListener('click', () => void pollSnapshot());
+  document.getElementById('btn-export')?.addEventListener('click', () => void exportReport());
 
   for (const btn of document.querySelectorAll<HTMLElement>('[data-tab]')) {
     btn.addEventListener('click', () => {
@@ -148,22 +186,47 @@ function wireEvents(): void {
     th.addEventListener('click', () => {
       const k = th.dataset.sort as UiState['sortKey'];
       if (state.sortKey === k) state.sortDesc = !state.sortDesc;
-      else {
-        state.sortKey = k;
-        state.sortDesc = true;
-      }
+      else { state.sortKey = k; state.sortDesc = true; }
       render();
     });
   }
   const searchEl = document.getElementById('step-search') as HTMLInputElement | null;
   searchEl?.addEventListener('input', () => {
     state.stepSearch = searchEl.value;
+    if (!state.snapshot) return;
+    const { rowsHtml, shownCount, totalCount } = renderStepsTableBody(state.snapshot, state);
+    const tbody = document.getElementById('steps-tbody');
+    const countEl = document.getElementById('steps-count');
+    if (tbody) tbody.innerHTML = rowsHtml;
+    if (countEl) countEl.textContent = `${shownCount} of ${totalCount} steps`;
+  });
+
+  document.getElementById('session-modal-backdrop')?.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement)?.id === 'session-modal-backdrop') closeSessionModal();
+  });
+  document.getElementById('session-modal-input')?.addEventListener('input', (e) => {
+    state.modalQuery = (e.target as HTMLInputElement).value;
+    state.modalIndex = 0;
     render();
-    const next = document.getElementById('step-search') as HTMLInputElement | null;
-    if (next) {
-      next.focus();
-      next.setSelectionRange(state.stepSearch.length, state.stepSearch.length);
-    }
+  });
+  for (const item of document.querySelectorAll<HTMLElement>('[data-session-id]')) {
+    item.addEventListener('click', () => selectSessionById(item.dataset.sessionId || ''));
+  }
+}
+
+function setupGlobalShortcuts(): void {
+  registerKeyboardShortcuts({
+    getSnapshot: () => state.snapshot,
+    isModalOpen: () => state.modalOpen,
+    getModalQuery: () => state.modalQuery,
+    getModalIndex: () => state.modalIndex,
+    setModalIndex: (idx) => { state.modalIndex = idx; },
+    getTab: () => state.tab,
+    setTab: (tab) => { state.tab = tab; },
+    openModal: openSessionModal,
+    closeModal: closeSessionModal,
+    selectSession: selectSessionById,
+    render,
   });
 }
 
@@ -184,11 +247,11 @@ async function pollSnapshot(): Promise<void> {
       if (res?.structuredContent) {
         state.snapshot = res.structuredContent as unknown as DashboardSnapshot;
         state.errorMsg = null;
-        render();
+        if (!state.modalOpen) render();
       }
     } catch (err) {
       state.errorMsg = err instanceof Error ? err.message : String(err);
-      render();
+      if (!state.modalOpen) render();
     } finally {
       inFlightPoll = null;
     }
@@ -208,7 +271,7 @@ async function exportReport(): Promise<void> {
     const md = (res?.structuredContent as { markdown?: string } | undefined)?.markdown || '';
     if (md && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(md);
-      state.copyStatus = 'Copied!';
+      state.copyStatus = 'Copied';
     } else {
       state.copyStatus = 'Ready';
     }
@@ -216,13 +279,11 @@ async function exportReport(): Promise<void> {
     state.copyStatus = 'Failed';
   }
   render();
-  setTimeout(() => {
-    state.copyStatus = '';
-    render();
-  }, 1800);
+  setTimeout(() => { state.copyStatus = ''; render(); }, 1800);
 }
 
 async function boot(): Promise<void> {
+  setupGlobalShortcuts();
   app.ontoolinput = ({ arguments: args }) => {
     if (typeof args?.tab === 'string' && ['overview', 'steps', 'analytics', 'safety'].includes(args.tab)) {
       state.tab = args.tab as MonitorTab;
@@ -232,7 +293,6 @@ async function boot(): Promise<void> {
     }
     render();
   };
-
   app.ontoolresult = (result) => {
     const sc = result?.structuredContent as (DashboardSnapshot & { initialTab?: MonitorTab }) | undefined;
     if (sc) {
@@ -242,21 +302,13 @@ async function boot(): Promise<void> {
       render();
     }
   };
-
   app.onhostcontextchanged = (ctx) => applyContext(ctx);
-
   await app.connect();
   applyContext(app.getHostContext());
   render();
-
-  if (!state.snapshot) {
-    await pollSnapshot();
-  }
-
+  if (!state.snapshot) await pollSnapshot();
   setInterval(() => {
-    if (state.livePoll && document.visibilityState === 'visible') {
-      void pollSnapshot();
-    }
+    if (state.livePoll && document.visibilityState === 'visible' && !state.modalOpen) void pollSnapshot();
   }, 3000);
 }
 

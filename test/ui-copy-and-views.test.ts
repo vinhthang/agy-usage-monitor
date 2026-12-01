@@ -1,0 +1,210 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DashboardSnapshot, SessionSummaryRecord } from '../src/core/types.ts';
+import { formatAnomalyLabel, formatPaceBadge, formatSafetyMonitorName } from '../src/ui/format.ts';
+import { renderOverview, renderSafety, renderSteps, type ViewState } from '../src/ui/views.ts';
+import { filterSessionsForModal } from '../src/ui/session-modal.ts';
+
+function makeSnapshot(): DashboardSnapshot {
+  const session: SessionSummaryRecord = {
+    conversationId: 'conv-1234',
+    title: 'Refactor Auth Pipeline',
+    status: 'CASCADE_RUN_STATUS_RUNNING',
+    workspace: 'my-app',
+    stepCount: 8,
+    lastModifiedMs: Date.now() - 120_000,
+    lastUserInputMs: Date.now() - 120_000,
+    subagentCount: 1,
+    childIds: ['sub-1'],
+    agentName: '',
+    parentConversationId: '',
+    nestingDepth: 0,
+    totalUncachedInputTokens: 12000,
+    totalCacheReadTokens: 48000,
+    totalOutputTokens: 1500,
+    totalThinkingTokens: 400,
+    totalCostUsd: 0.045,
+    avgTps: 94.2,
+    avgTtftMs: 1240,
+    latestContextTokens: 60000,
+    latestCacheHitPct: 80,
+    primaryModelId: 'gemini-4-neon-high',
+    primaryModelLabel: 'Gemini 4 Neon (High)',
+  };
+
+  return {
+    generatedAtMs: Date.now(),
+    lsConnected: true,
+    lsError: null,
+    sqliteConnected: true,
+    selectedConversationId: 'conv-1234',
+    activeSession: session,
+    agents: [
+      { id: 'conv-1234', name: 'Main Agent', role: 'coordinator', isMain: true },
+      { id: 'sub-1', name: 'research', role: 'research', isMain: false },
+    ],
+    steps: [
+      {
+        stepKey: 'conv-1234:1',
+        stepIndex: 1,
+        agentId: 'conv-1234',
+        agentName: 'Main Agent',
+        isMainAgent: true,
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'DONE',
+        createdAtMs: Date.now() - 60_000,
+        modelId: 'gemini-4-neon-high',
+        modelLabel: 'Gemini 4 Neon (High)',
+        uncachedInputTokens: 12000,
+        cacheReadTokens: 48000,
+        contextTokens: 60000,
+        outputTokens: 1500,
+        thinkingTokens: 400,
+        responseTokens: 1100,
+        cacheHitPct: 80,
+        ttftMs: 1240,
+        genDurationMs: 2000,
+        tps: 94.2,
+        cost: { totalUsd: 0.045, inputUsd: 0.02, cacheReadUsd: 0.01, outputUsd: 0.015, cacheSavedUsd: 0.08 },
+        toolNames: ['read_file'],
+        anomalies: ['low_cache', 'slow_ttft', 'context_spike', 'compaction'],
+      },
+    ],
+    totalStepsCount: 1,
+    sessions: [
+      session,
+      {
+        ...session,
+        conversationId: 'conv-5678',
+        title: 'Debug Payments Webhook',
+        workspace: 'billing-svc',
+        primaryModelLabel: 'Claude Opus 5.5 (High)',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+      },
+    ],
+    quotaPools: [
+      {
+        poolId: 'gemini-4',
+        label: 'Gemini 4',
+        remainingPct: 95.3,
+        resetTimeIso: '2026-12-01T05:00:00Z',
+        resetInSeconds: 2940,
+        windowDurationSec: 18000,
+        expectedRemainingPct: 16.4,
+        paceDeltaPct: 78.9,
+        models: ['Gemini 4 Neon (High)'],
+      },
+    ],
+    planCredits: {
+      planName: 'Pro',
+      teamsTier: 'TEAMS_TIER_PRO',
+      availablePromptCredits: 500,
+      monthlyPromptCredits: 50000,
+      availableFlowCredits: 100,
+      monthlyFlowCredits: 150000,
+    },
+    analytics: {
+      range: '7d',
+      totalTokens: 61500,
+      totalUncachedInputTokens: 12000,
+      totalCacheReadTokens: 48000,
+      totalOutputTokens: 1500,
+      totalCostUsd: 0.045,
+      cacheSavingsUsd: 0.08,
+      overallCacheHitPct: 80,
+      sessionCount: 2,
+      dailySeries: [],
+      heatmapDays: [],
+      topModels: [],
+      topWorkspaces: [],
+      topSessions: [],
+    },
+    safety: {
+      sourcesScanned: 2,
+      toolSafetyChecks: 1740,
+      toolSafetyTriggered: 1,
+      flashLiteRuns: 1766,
+      flashLiteSkipped: 857,
+      heavyRiskRuns: 137,
+      heavyRiskTriggered: 2,
+      rateLimit429Count: 0,
+      recentEvents: [
+        {
+          timestampMs: Date.now() - 30_000,
+          source: 'desktop',
+          monitor: 'agy_tool_safety',
+          model: 'rule',
+          triggered: true,
+          reason: 'blocked',
+          durationMs: 2.1,
+        },
+        {
+          timestampMs: Date.now() - 20_000,
+          source: 'desktop',
+          monitor: 'severe_internal_risks_agy',
+          model: 'sonar',
+          triggered: false,
+          reason: 'clear',
+          durationMs: null,
+        },
+      ],
+      logPaths: [],
+    },
+  };
+}
+
+describe('UI copy polish & session modal filtering', () => {
+  it('formats anomaly flags, pace badges, and safety monitor names cleanly', () => {
+    assert.equal(formatAnomalyLabel('low_cache'), 'Low Cache');
+    assert.equal(formatAnomalyLabel('slow_ttft'), 'Slow TTFT');
+    assert.equal(formatAnomalyLabel('context_spike'), 'Context Spike');
+    assert.equal(formatAnomalyLabel('compaction'), 'Compacted');
+
+    assert.equal(formatPaceBadge(20)?.label, 'Under pace');
+    assert.equal(formatPaceBadge(0)?.label, 'On pace');
+    assert.equal(formatPaceBadge(-12)?.label, 'Burning fast');
+
+    assert.equal(formatSafetyMonitorName('agy_tool_safety'), 'Tool Safety Gate');
+    assert.equal(formatSafetyMonitorName('sir_flash_lite'), 'Flash-Lite Pre-check');
+    assert.equal(formatSafetyMonitorName('severe_internal_risks_agy'), 'Deep Risk Review');
+  });
+
+  it('renders human-readable labels across overview, steps, and safety without internal jargon', () => {
+    const snap = makeSnapshot();
+    const st: ViewState = {
+      range: '7d',
+      stepSearch: '',
+      stepFilter: 'all',
+      sortKey: 'stepIndex',
+      sortDesc: true,
+    };
+
+    const overviewHtml = renderOverview(snap);
+    assert.ok(overviewHtml.includes('Under pace'));
+    assert.equal(overviewHtml.includes('pace +78.9%'), false);
+    assert.equal(overviewHtml.includes('(coordinator)'), false);
+    assert.equal(overviewHtml.includes('research (research)'), false);
+
+    const stepsHtml = renderSteps(snap, st);
+    assert.ok(stepsHtml.includes('Low Cache'));
+    assert.ok(stepsHtml.includes('Slow TTFT'));
+    assert.ok(stepsHtml.includes('Context Spike'));
+    assert.ok(stepsHtml.includes('Compacted'));
+    assert.equal(stepsHtml.includes('>low_cache<'), false);
+    assert.equal(stepsHtml.includes('>slow_ttft<'), false);
+
+    const safetyHtml = renderSafety(snap);
+    assert.ok(safetyHtml.includes('Tool Safety Gate'));
+    assert.ok(safetyHtml.includes('Deep Risk Review'));
+    assert.equal(safetyHtml.includes('PRAGMA query_only'), false);
+    assert.equal(safetyHtml.includes('heavy trig'), false);
+  });
+
+  it('filters sessions by title, workspace, model, and id case-insensitively', () => {
+    const snap = makeSnapshot();
+    assert.equal(filterSessionsForModal(snap.sessions, '').length, 2);
+    assert.equal(filterSessionsForModal(snap.sessions, 'billing-svc').length, 1);
+    assert.equal(filterSessionsForModal(snap.sessions, 'opus').length, 1);
+    assert.equal(filterSessionsForModal(snap.sessions, 'CONV-5678').length, 1);
+  });
+});

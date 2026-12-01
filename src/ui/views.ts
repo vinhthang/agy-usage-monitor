@@ -1,6 +1,16 @@
 import type { AnomalyFlag, DashboardSnapshot, HistoryRange, StepMetricsRow } from '../core/types.ts';
 import { renderDailyBarChart, renderHeatmap90d } from './charts.ts';
-import { esc, fmtDurationSec, fmtTime, fmtTokens, fmtUsd } from './format.ts';
+import {
+  esc,
+  fmtDurationSec,
+  fmtInt,
+  fmtTime,
+  fmtTokens,
+  fmtUsd,
+  formatAnomalyLabel,
+  formatPaceBadge,
+  formatSafetyMonitorName,
+} from './format.ts';
 
 export interface ViewState {
   range: HistoryRange;
@@ -23,14 +33,17 @@ export function renderOverview(snap: DashboardSnapshot): string {
     ? snap.quotaPools
         .map((q) => {
           const cls = q.remainingPct <= 15 ? 'bad' : q.remainingPct <= 35 ? 'warn' : '';
-          const paceText = q.paceDeltaPct !== null ? ` · pace ${q.paceDeltaPct >= 0 ? '+' : ''}${q.paceDeltaPct}%` : '';
+          const pace = formatPaceBadge(q.paceDeltaPct);
+          const paceHtml = pace
+            ? ` <span class="badge ${pace.cls}" title="${esc(pace.tooltip)}">${esc(pace.label)}</span>`
+            : '';
           const tick = q.expectedRemainingPct !== null
-            ? `<div class="pace-tick" style="left:${q.expectedRemainingPct}%" title="Expected linear remaining: ${q.expectedRemainingPct}%"></div>`
+            ? `<div class="pace-tick" style="left:${q.expectedRemainingPct}%" title="Linear even-pace target: ${q.expectedRemainingPct}% remaining"></div>`
             : '';
           return `<div>
             <div class="quota-head">
               <strong>${esc(q.label)}</strong>
-              <span class="muted">${q.remainingPct}% left · reset ${esc(fmtDurationSec(q.resetInSeconds))}${esc(paceText)}</span>
+              <span class="muted">${q.remainingPct}% remaining · resets in ${esc(fmtDurationSec(q.resetInSeconds))}${paceHtml}</span>
             </div>
             <div class="quota-bar-wrap">
               <div class="quota-bar-fill ${cls}" style="width:${q.remainingPct}%"></div>
@@ -42,23 +55,31 @@ export function renderOverview(snap: DashboardSnapshot): string {
     : '<div class="empty">No active Language Server quota data.</div>';
 
   const agentsHtml = snap.agents.length
-    ? snap.agents.map((a) => `<span class="badge ${a.isMain ? 'ok' : ''}">${esc(a.name)} (${esc(a.role)})</span>`).join(' ')
+    ? snap.agents
+        .map((a) => {
+          if (a.isMain) return '<span class="badge ok">Main Agent</span>';
+          const role = a.role && a.role !== a.name ? ` (${a.role})` : '';
+          return `<span class="badge">${esc(a.name)}${esc(role)}</span>`;
+        })
+        .join(' ')
     : '<span class="muted">No active agents</span>';
+
+  const costSub = snap.planCredits?.planName ? `${snap.planCredits.planName} · List-price est.` : 'List-price est.';
 
   return `
     <div class="bento">
-      <div class="card"><div class="metric-label">Avg Speed</div><div class="metric-val">${s?.avgTps !== null && s?.avgTps !== undefined ? `${s.avgTps.toFixed(1)} tok/s` : '—'}</div><div class="metric-sub">${esc(s?.primaryModelLabel || 'No model')}</div></div>
-      <div class="card"><div class="metric-label">Avg TTFT</div><div class="metric-val">${s?.avgTtftMs !== null && s?.avgTtftMs !== undefined ? `${Math.round(s.avgTtftMs)} ms` : '—'}</div><div class="metric-sub">${s ? `${s.stepCount} recorded steps` : 'No session'}</div></div>
-      <div class="card"><div class="metric-label">Latest Context</div><div class="metric-val">${s ? fmtTokens(s.latestContextTokens) : '0'}</div><div class="metric-sub">Cache ${s?.latestCacheHitPct !== null && s?.latestCacheHitPct !== undefined ? `${s.latestCacheHitPct.toFixed(1)}%` : '—'}</div></div>
-      <div class="card"><div class="metric-label">Tightest Quota</div><div class="metric-val">${tightest ? `${tightest.remainingPct}%` : '—'}</div><div class="metric-sub">${tightest ? esc(tightest.label) : 'LS offline'}</div></div>
-      <div class="card"><div class="metric-label">Session Tokens</div><div class="metric-val">${fmtTokens(totTok)}</div><div class="metric-sub">Out ${s ? fmtTokens(s.totalOutputTokens) : '0'} (Think ${s ? fmtTokens(s.totalThinkingTokens) : '0'})</div></div>
-      <div class="card"><div class="metric-label">Est. Cost</div><div class="metric-val">${fmtUsd(s?.totalCostUsd)}</div><div class="metric-sub">${snap.planCredits?.planName ? esc(snap.planCredits.planName) : 'API equiv.'}</div></div>
+      <div class="card"><div class="metric-label">Output Speed</div><div class="metric-val">${s?.avgTps !== null && s?.avgTps !== undefined ? `${s.avgTps.toFixed(1)} tok/s` : '—'}</div><div class="metric-sub">${esc(s?.primaryModelLabel || 'No model')}</div></div>
+      <div class="card"><div class="metric-label">Avg TTFT</div><div class="metric-val">${s?.avgTtftMs !== null && s?.avgTtftMs !== undefined ? `${fmtInt(s.avgTtftMs)} ms` : '—'}</div><div class="metric-sub">${s ? `${fmtInt(snap.totalStepsCount || s.stepCount)} model turns` : 'No active session'}</div></div>
+      <div class="card"><div class="metric-label">Active Context</div><div class="metric-val">${s ? fmtTokens(s.latestContextTokens) : '0'}</div><div class="metric-sub">Cache hit ${s?.latestCacheHitPct !== null && s?.latestCacheHitPct !== undefined ? `${s.latestCacheHitPct.toFixed(1)}%` : '—'}</div></div>
+      <div class="card"><div class="metric-label">Lowest Quota</div><div class="metric-val">${tightest ? `${tightest.remainingPct}%` : '—'}</div><div class="metric-sub">${tightest ? esc(tightest.label) : 'No active quota data'}</div></div>
+      <div class="card"><div class="metric-label">Session Tokens</div><div class="metric-val">${fmtTokens(totTok)}</div><div class="metric-sub">Out ${s ? fmtTokens(s.totalOutputTokens) : '0'} · Think ${s ? fmtTokens(s.totalThinkingTokens) : '0'}</div></div>
+      <div class="card"><div class="metric-label">Est. API Cost</div><div class="metric-val">${fmtUsd(s?.totalCostUsd)}</div><div class="metric-sub">${esc(costSub)}</div></div>
     </div>
     <div class="split-2">
-      <div class="card"><h3 class="section-title">Quota Pools & Linear Pace</h3><div class="quota-list">${quotasHtml}</div></div>
+      <div class="card"><h3 class="section-title">Model Quota Pools</h3><div class="quota-list">${quotasHtml}</div></div>
       <div class="card">
-        <h3 class="section-title">Latest Context Split & Agents</h3>
-        <div class="muted">Cached ${ctxCached.toFixed(1)}% vs Uncached ${ctxUncached.toFixed(1)}%</div>
+        <h3 class="section-title">Context Cache &amp; Session Agents</h3>
+        <div class="muted">Cached prefix ${ctxCached.toFixed(1)}% · New input ${ctxUncached.toFixed(1)}%</div>
         <div class="ctx-bar"><div class="ctx-cached" style="width:${ctxCached}%"></div><div class="ctx-uncached" style="width:${ctxUncached}%"></div></div>
         <div class="muted" style="margin:8px 0 4px">Session Agents (${snap.agents.length})</div>
         <div style="display:flex;flex-wrap:wrap;gap:5px">${agentsHtml}</div>
@@ -66,7 +87,10 @@ export function renderOverview(snap: DashboardSnapshot): string {
     </div>`;
 }
 
-export function renderSteps(snap: DashboardSnapshot, st: ViewState): string {
+export function renderStepsTableBody(
+  snap: DashboardSnapshot,
+  st: ViewState
+): { rowsHtml: string; shownCount: number; totalCount: number } {
   const q = st.stepSearch.trim().toLowerCase();
   const filtered = snap.steps.filter((r) => {
     if (st.stepFilter === 'anomalies' && r.anomalies.length === 0) return false;
@@ -81,67 +105,90 @@ export function renderSteps(snap: DashboardSnapshot, st: ViewState): string {
     return (val(a) - val(b)) * dir;
   });
 
-  const chips: Array<{ id: ViewState['stepFilter']; label: string }> = [
-    { id: 'all', label: 'All' }, { id: 'anomalies', label: 'Anomalies' },
-    { id: 'low_cache', label: 'Low Cache' }, { id: 'slow_ttft', label: 'Slow TTFT' },
-    { id: 'context_spike', label: 'Spike' }, { id: 'compaction', label: 'Compaction' },
-  ];
-
   const rowsHtml = sorted.length
-    ? sorted.map((r) => {
-        const flags = r.anomalies.map((a) => `<span class="badge ${a === 'compaction' ? 'warn' : 'bad'}">${esc(a)}</span>`).join(' ');
-        return `<tr><td>#${r.stepIndex}</td><td>${esc(r.agentName)}</td><td>${esc(r.modelLabel)}</td><td>${fmtTokens(r.contextTokens)}</td><td>${r.cacheHitPct.toFixed(0)}%</td><td>${fmtTokens(r.outputTokens)} (${fmtTokens(r.thinkingTokens)})</td><td>${r.ttftMs !== null ? `${Math.round(r.ttftMs)}ms` : '—'}</td><td>${r.tps !== null ? r.tps.toFixed(1) : '—'}</td><td>${fmtUsd(r.cost?.totalUsd)}</td><td>${flags || '<span class="muted">—</span>'}</td></tr>`;
-      }).join('')
-    : '<tr><td colspan="10" class="empty">No matching steps.</td></tr>';
+    ? sorted
+        .map((r) => {
+          const flags = r.anomalies
+            .map((a) => `<span class="badge ${a === 'compaction' ? 'warn' : 'bad'}">${esc(formatAnomalyLabel(a))}</span>`)
+            .join(' ');
+          return `<tr><td>#${r.stepIndex}</td><td>${esc(r.agentName)}</td><td>${esc(r.modelLabel)}</td><td>${fmtTokens(r.contextTokens)}</td><td>${r.cacheHitPct.toFixed(0)}%</td><td>${fmtTokens(r.outputTokens)} (${fmtTokens(r.thinkingTokens)})</td><td>${r.ttftMs !== null ? `${fmtInt(r.ttftMs)} ms` : '—'}</td><td>${r.tps !== null ? `${r.tps.toFixed(1)} tok/s` : '—'}</td><td>${fmtUsd(r.cost?.totalUsd)}</td><td>${flags || '<span class="muted">—</span>'}</td></tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="10" class="empty">No matching model steps.</td></tr>';
+
+  return { rowsHtml, shownCount: sorted.length, totalCount: snap.totalStepsCount };
+}
+
+export function renderSteps(snap: DashboardSnapshot, st: ViewState): string {
+  const { rowsHtml, shownCount, totalCount } = renderStepsTableBody(snap, st);
+  const chips: Array<{ id: ViewState['stepFilter']; label: string }> = [
+    { id: 'all', label: 'All' },
+    { id: 'anomalies', label: 'Flagged' },
+    { id: 'low_cache', label: 'Low Cache' },
+    { id: 'slow_ttft', label: 'Slow TTFT' },
+    { id: 'context_spike', label: 'Context Spike' },
+    { id: 'compaction', label: 'Compacted' },
+  ];
 
   return `<div class="card">
     <div class="chips">
-      <input type="search" id="step-search" placeholder="Filter model, agent, tool..." value="${esc(st.stepSearch)}" />
+      <input type="search" id="step-search" placeholder="Filter model, agent, or tool…" value="${esc(st.stepSearch)}" />
       ${chips.map((c) => `<button type="button" class="chip ${st.stepFilter === c.id ? 'active' : ''}" data-step-filter="${c.id}">${esc(c.label)}</button>`).join('')}
-      <span class="muted" style="margin-left:auto">${sorted.length}/${snap.totalStepsCount} steps</span>
+      <span id="steps-count" class="muted" style="margin-left:auto">${shownCount} of ${totalCount} steps</span>
     </div>
     <div class="table-wrap"><table><thead><tr>
-      <th data-sort="stepIndex">#</th><th>Agent</th><th>Model</th><th data-sort="contextTokens">Context</th><th data-sort="cacheHitPct">Cache</th><th>Out (Think)</th><th data-sort="ttftMs">TTFT</th><th data-sort="tps">TPS</th><th data-sort="cost">Cost</th><th>Flags</th>
-    </tr></thead><tbody>${rowsHtml}</tbody></table></div>
+      <th data-sort="stepIndex">#</th><th>Agent</th><th>Model</th><th data-sort="contextTokens">Context</th><th data-sort="cacheHitPct">Cache Hit</th><th>Output (Think)</th><th data-sort="ttftMs">TTFT</th><th data-sort="tps">Speed</th><th data-sort="cost">Est. Cost</th><th>Flags</th>
+    </tr></thead><tbody id="steps-tbody">${rowsHtml}</tbody></table></div>
   </div>`;
 }
 
 export function renderAnalytics(snap: DashboardSnapshot, st: ViewState): string {
   const a = snap.analytics;
-  const ranges: HistoryRange[] = ['1d', '7d', '14d', '30d', 'all'];
+  const ranges: Array<{ id: HistoryRange; label: string }> = [
+    { id: '1d', label: '24h' },
+    { id: '7d', label: '7d' },
+    { id: '14d', label: '14d' },
+    { id: '30d', label: '30d' },
+    { id: 'all', label: 'All Time' },
+  ];
   const rankRows = (rows: typeof a.topModels) =>
     rows.length
-      ? rows.slice(0, 6).map((r) => `<tr><td>${esc(r.label)}</td><td>${fmtTokens(r.tokens)}</td><td>${fmtUsd(r.costUsd)}</td><td>${r.count}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="empty">None</td></tr>';
+      ? rows.slice(0, 6).map((r) => `<tr><td>${esc(r.label)}</td><td>${fmtTokens(r.tokens)}</td><td>${fmtUsd(r.costUsd)}</td><td>${fmtInt(r.count)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No data in range</td></tr>';
 
   return `
     <div class="chips">
-      ${ranges.map((r) => `<button type="button" class="chip ${st.range === r ? 'active' : ''}" data-range="${r}">${r.toUpperCase()}</button>`).join('')}
-      <span class="muted" style="margin-left:auto">${a.sessionCount} sessions · ${fmtTokens(a.totalTokens)} tok · Cache ${a.overallCacheHitPct.toFixed(1)}% · ${fmtUsd(a.totalCostUsd)}</span>
+      ${ranges.map((r) => `<button type="button" class="chip ${st.range === r.id ? 'active' : ''}" data-range="${r.id}">${esc(r.label)}</button>`).join('')}
+      <span class="muted" style="margin-left:auto">${fmtInt(a.sessionCount)} sessions · ${fmtTokens(a.totalTokens)} tokens · ${a.overallCacheHitPct.toFixed(1)}% cache hit · ${fmtUsd(a.totalCostUsd)} est.</span>
     </div>
     <div class="split-2">
       <div class="card"><h3 class="section-title">Daily Token Volume</h3><div class="svg-box">${renderDailyBarChart(a.dailySeries)}</div></div>
       <div class="card"><h3 class="section-title">90-Day Activity Heatmap</h3><div class="svg-box">${renderHeatmap90d(a.heatmapDays, snap.generatedAtMs)}</div></div>
     </div>
     <div class="split-2">
-      <div class="card"><h3 class="section-title">Top Models</h3><div class="table-wrap"><table><thead><tr><th>Model</th><th>Tokens</th><th>Cost</th><th>Sess</th></tr></thead><tbody>${rankRows(a.topModels)}</tbody></table></div></div>
-      <div class="card"><h3 class="section-title">Top Workspaces</h3><div class="table-wrap"><table><thead><tr><th>Workspace</th><th>Tokens</th><th>Cost</th><th>Sess</th></tr></thead><tbody>${rankRows(a.topWorkspaces)}</tbody></table></div></div>
+      <div class="card"><h3 class="section-title">Top Models</h3><div class="table-wrap"><table><thead><tr><th>Model</th><th>Tokens</th><th>Est. Cost</th><th>Sessions</th></tr></thead><tbody>${rankRows(a.topModels)}</tbody></table></div></div>
+      <div class="card"><h3 class="section-title">Top Workspaces</h3><div class="table-wrap"><table><thead><tr><th>Workspace</th><th>Tokens</th><th>Est. Cost</th><th>Sessions</th></tr></thead><tbody>${rankRows(a.topWorkspaces)}</tbody></table></div></div>
     </div>`;
 }
 
 export function renderSafety(snap: DashboardSnapshot): string {
   const sf = snap.safety;
   const events = sf.recentEvents.length
-    ? sf.recentEvents.map((ev) => `<tr><td>${esc(fmtTime(ev.timestampMs))}</td><td>${esc(ev.source)}</td><td>${esc(ev.monitor)}</td><td><span class="badge ${ev.triggered ? 'bad' : 'ok'}">${ev.triggered ? 'triggered' : 'clear'}</span></td><td>${esc(ev.reason)}</td></tr>`).join('')
-    : '<tr><td colspan="5" class="empty">No triggered or heavy safety events scanned yet.</td></tr>';
+    ? sf.recentEvents
+        .map((ev) => `<tr><td>${esc(fmtTime(ev.timestampMs))}</td><td>${esc(ev.source)}</td><td title="${esc(ev.monitor)}">${esc(formatSafetyMonitorName(ev.monitor))}</td><td><span class="badge ${ev.triggered ? 'bad' : 'ok'}">${ev.triggered ? 'Flagged' : 'Clear'}</span></td><td>${esc(ev.reason)}</td></tr>`)
+        .join('')
+    : '<tr><td colspan="5" class="empty">No flagged or deep safety reviews recorded yet.</td></tr>';
+
+  const fileLabel = `${sf.sourcesScanned} log file${sf.sourcesScanned === 1 ? '' : 's'} monitored`;
 
   return `
     <div class="bento">
-      <div class="card"><div class="metric-label">LS RPC</div><div class="metric-val">${snap.lsConnected ? 'Connected' : 'Offline'}</div><div class="metric-sub">${snap.lsError ? esc(snap.lsError) : 'Loopback Connect'}</div></div>
-      <div class="card"><div class="metric-label">SQLite Ledger</div><div class="metric-val">${snap.sqliteConnected ? 'Read-Only' : 'Missing'}</div><div class="metric-sub">PRAGMA query_only</div></div>
-      <div class="card"><div class="metric-label">Tool Safety</div><div class="metric-val">${sf.toolSafetyChecks}</div><div class="metric-sub">${sf.toolSafetyTriggered} triggered</div></div>
-      <div class="card"><div class="metric-label">Flash-Lite / Heavy</div><div class="metric-val">${sf.flashLiteRuns} / ${sf.heavyRiskRuns}</div><div class="metric-sub">${sf.flashLiteSkipped} skipped · ${sf.heavyRiskTriggered} heavy trig</div></div>
-      <div class="card"><div class="metric-label">HTTP 429</div><div class="metric-val">${sf.rateLimit429Count}</div><div class="metric-sub">${sf.sourcesScanned} log source(s)</div></div>
+      <div class="card"><div class="metric-label">Language Server</div><div class="metric-val">${snap.lsConnected ? 'Connected' : 'Offline'}</div><div class="metric-sub">${snap.lsError ? esc(snap.lsError) : 'Local loopback RPC'}</div></div>
+      <div class="card"><div class="metric-label">Session Database</div><div class="metric-val">${snap.sqliteConnected ? 'Read-Only' : 'Unavailable'}</div><div class="metric-sub">${fmtInt(snap.sessions.length)} recent sessions</div></div>
+      <div class="card"><div class="metric-label">Tool Safety Gate</div><div class="metric-val">${fmtInt(sf.toolSafetyChecks)}</div><div class="metric-sub">${fmtInt(sf.toolSafetyTriggered)} blocked</div></div>
+      <div class="card"><div class="metric-label">Flash-Lite Pre-check</div><div class="metric-val">${fmtInt(sf.flashLiteRuns)}</div><div class="metric-sub">${fmtInt(sf.flashLiteSkipped)} skipped</div></div>
+      <div class="card"><div class="metric-label">Deep Risk Review</div><div class="metric-val">${fmtInt(sf.heavyRiskRuns)}</div><div class="metric-sub">${fmtInt(sf.heavyRiskTriggered)} flagged</div></div>
+      <div class="card"><div class="metric-label">Rate Limits (429)</div><div class="metric-val">${fmtInt(sf.rateLimit429Count)}</div><div class="metric-sub">${esc(fileLabel)}</div></div>
     </div>
-    <div class="card"><h3 class="section-title">Recent Safety Events</h3><div class="table-wrap"><table><thead><tr><th>Time</th><th>Source</th><th>Monitor</th><th>Status</th><th>Reason</th></tr></thead><tbody>${events}</tbody></table></div></div>`;
+    <div class="card"><h3 class="section-title">Recent Safety Events</h3><div class="table-wrap"><table><thead><tr><th>Time</th><th>Client</th><th>Monitor</th><th>Outcome</th><th>Details</th></tr></thead><tbody>${events}</tbody></table></div></div>`;
 }

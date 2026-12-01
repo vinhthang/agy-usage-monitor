@@ -1,3 +1,5 @@
+@import './modal.css';
+
 :root {
   color-scheme: light dark;
   --bg-0: var(--color-background-primary, #0f172a);
@@ -217,3 +219,4 @@ tr:hover td { background: rgba(148, 163, 184, 0.06); }
 .svg-box { width: 100%; overflow-x: auto; }
 .muted { color: var(--fg-1); }
 .empty { padding: 16px; text-align: center; color: var(--fg-1); }
+.dot.idle { background: var(--fg-2); opacity: 0.7; }
