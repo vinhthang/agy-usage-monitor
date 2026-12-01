@@ -1,4 +1,4 @@
-import type { AnomalyFlag } from '../core/types.ts';
+import type { AnomalyFlag, QuotaPoolSummary } from '../core/types.ts';
 
 export function esc(raw: unknown): string {
   return String(raw ?? '')
@@ -87,4 +87,43 @@ export function formatPaceBadge(paceDeltaPct: number | null): PaceBadge | null {
   if (paceDeltaPct >= 5) return { label: 'Under pace', cls: 'ok', tooltip };
   if (paceDeltaPct <= -5) return { label: 'Burning fast', cls: 'warn', tooltip };
   return { label: 'On pace', cls: '', tooltip };
+}
+
+export interface QuotaHeadline {
+  text: string;
+  poolLabel: string;
+  fiveHourPct: number | null;
+  weeklyPct: number | null;
+}
+
+export function formatQuotaHeadline(
+  pools: QuotaPoolSummary[],
+  preferredModelId?: string
+): QuotaHeadline {
+  const lower = String(preferredModelId || '').toLowerCase();
+  const wantsClaude = lower.includes('claude') || lower.includes('opus') || lower.includes('sonnet') || lower.includes('gpt');
+  const target =
+    (wantsClaude ? pools.find((p) => p.poolId === 'claude-gpt') : pools.find((p) => p.poolId === 'gemini-4')) ||
+    pools.find((p) => p.fiveHour || p.weekly) ||
+    pools[0];
+
+  if (!target) {
+    return { text: '', poolLabel: 'LS offline', fiveHourPct: null, weeklyPct: null };
+  }
+
+  const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
+  const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
+  const parts: string[] = [];
+  if (fiveHourPct !== null) parts.push(`5h ${fiveHourPct}%`);
+  if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
+  if (parts.length === 0 && target.buckets.length === 0) {
+    parts.push(`${Math.round(target.remainingPct)}%`);
+  }
+
+  return {
+    text: parts.join(' · '),
+    poolLabel: target.label,
+    fiveHourPct,
+    weeklyPct,
+  };
 }

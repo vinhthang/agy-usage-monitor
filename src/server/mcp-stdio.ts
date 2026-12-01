@@ -1,8 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DashboardSnapshot, HistoryRange } from '../core/types.ts';
-import { APP_MIME_TYPE, APP_RESOURCE_URI, formatToolSummaryText, getToolDefinitions } from './tool-defs.ts';
+import type { DashboardSnapshot, HistoryRange, QuotaPoolSummary } from '../core/types.ts';
+import {
+  APP_MIME_TYPE,
+  APP_RESOURCE_URI,
+  formatDynamicMonitorTitle,
+  formatToolSummaryText,
+  getToolDefinitions,
+} from './tool-defs.ts';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -13,6 +19,7 @@ interface JsonRpcRequest {
 
 export interface McpServerDeps {
   appHtmlPath?: string;
+  getQuotaPools?: () => Promise<QuotaPoolSummary[]>;
   getSnapshot: (query: {
     conversationId?: string;
     range?: HistoryRange;
@@ -36,6 +43,8 @@ function defaultAppHtmlPath(): string {
 
 export class McpStdioServer {
   private readonly deps: McpServerDeps;
+  private lastEmittedTitle: string | null = null;
+  private activeOutput: NodeJS.WritableStream | null = null;
 
   constructor(deps: McpServerDeps) {
     this.deps = deps;
@@ -47,6 +56,20 @@ export class McpStdioServer {
       return '<!doctype html><html><body><p>AGY Usage Monitor bundle not built. Run npm run build.</p></body></html>';
     }
     return readFileSync(htmlPath, 'utf8');
+  }
+
+  private maybeNotifyTitleChanged(pools: QuotaPoolSummary[]): void {
+    const nextTitle = formatDynamicMonitorTitle(pools);
+    if (this.lastEmittedTitle === null) {
+      this.lastEmittedTitle = nextTitle;
+      return;
+    }
+    if (nextTitle !== this.lastEmittedTitle) {
+      this.lastEmittedTitle = nextTitle;
+      if (this.activeOutput) {
+        this.activeOutput.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
+      }
+    }
   }
 
   async handleRequest(req: JsonRpcRequest): Promise<Record<string, unknown> | null> {
@@ -72,7 +95,7 @@ export class McpStdioServer {
         return ok({
           protocolVersion: clientProto,
           capabilities: {
-            tools: { listChanged: false },
+            tools: { listChanged: true },
             resources: { subscribe: false, listChanged: false },
           },
           serverInfo: { name: 'agy-usage-monitor', version: '0.1.0' },
@@ -80,7 +103,20 @@ export class McpStdioServer {
       }
 
       if (method === 'ping') return ok({});
-      if (method === 'tools/list') return ok({ tools: getToolDefinitions() });
+
+      if (method === 'tools/list') {
+        let dynamicTitle = this.lastEmittedTitle || 'Usage Monitor';
+        if (this.deps.getQuotaPools) {
+          try {
+            const pools = await this.deps.getQuotaPools();
+            dynamicTitle = formatDynamicMonitorTitle(pools);
+          } catch {
+            // Keep cached or default title if LS is temporarily unreachable
+          }
+        }
+        this.lastEmittedTitle = dynamicTitle;
+        return ok({ tools: getToolDefinitions(dynamicTitle) });
+      }
 
       if (method === 'resources/list') {
         return ok({
@@ -125,6 +161,7 @@ export class McpStdioServer {
             conversationId: args.conversationId,
             range: args.range,
           });
+          this.maybeNotifyTitleChanged(snapshot.quotaPools);
           return ok({
             content: [{ type: 'text', text: formatToolSummaryText(snapshot) }],
             structuredContent: { ...snapshot, initialTab: args.tab || 'overview' },
@@ -137,6 +174,7 @@ export class McpStdioServer {
             range: args.range,
             agentFilter: args.agentFilter,
           });
+          this.maybeNotifyTitleChanged(snapshot.quotaPools);
           return ok({ content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot });
         }
 
@@ -159,6 +197,7 @@ export class McpStdioServer {
   }
 
   attach(input: NodeJS.ReadableStream, output: NodeJS.WritableStream): void {
+    this.activeOutput = output;
     let buffer = '';
     let chain = Promise.resolve();
 

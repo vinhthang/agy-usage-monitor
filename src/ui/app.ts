@@ -5,10 +5,18 @@ import {
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type { DashboardSnapshot, HistoryRange, MonitorTab } from '../core/types.ts';
-import { esc } from './format.ts';
+import { esc, formatQuotaHeadline } from './format.ts';
 import { renderSessionModal } from './session-modal.ts';
 import { registerKeyboardShortcuts } from './shortcuts.ts';
-import { renderAnalytics, renderOverview, renderSafety, renderSteps, renderStepsTableBody, type ViewState } from './views.ts';
+import {
+  renderAnalytics,
+  renderBrandQuotaPills,
+  renderOverview,
+  renderSafety,
+  renderSteps,
+  renderStepsTableBody,
+  type ViewState,
+} from './views.ts';
 
 interface UiState extends ViewState {
   snapshot: DashboardSnapshot | null;
@@ -51,72 +59,53 @@ function applyContext(ctx?: McpUiHostContext): void {
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 }
 
-function getSessionButtonTitle(snap: DashboardSnapshot): string {
-  if (!state.selectedConversationId) {
-    return snap.activeSession ? `Auto · ${snap.activeSession.title}` : 'Auto (Latest Active)';
-  }
-  const found = snap.sessions.find((s) => s.conversationId === state.selectedConversationId);
-  return found?.title || snap.activeSession?.title || 'Selected Session';
-}
-
 function render(): void {
-  const root = document.getElementById('app');
+  const byId = (id: string) => document.getElementById(id);
+  const root = byId('app');
   if (!root) return;
   const snap = state.snapshot;
   if (!snap) {
     root.innerHTML = `<div class="shell"><div class="card empty">${state.errorMsg ? esc(state.errorMsg) : 'Connecting to Antigravity Usage Monitor…'}</div></div>`;
     return;
   }
-
   const agentOpts = [
     `<option value="" ${!state.agentFilter ? 'selected' : ''}>All Agents (${snap.agents.length})</option>`,
     ...snap.agents.map((a) => `<option value="${esc(a.id)}" ${state.agentFilter === a.id ? 'selected' : ''}>${esc(a.name)}</option>`),
   ].join('');
-
-  const body =
-    state.tab === 'overview' ? renderOverview(snap)
-      : state.tab === 'steps' ? renderSteps(snap, state)
-      : state.tab === 'analytics' ? renderAnalytics(snap, state)
-      : renderSafety(snap);
-
+  const body = state.tab === 'overview' ? renderOverview(snap)
+    : state.tab === 'steps' ? renderSteps(snap, state)
+    : state.tab === 'analytics' ? renderAnalytics(snap, state)
+    : renderSafety(snap);
   const modalHtml = state.modalOpen
     ? renderSessionModal(snap, { query: state.modalQuery, cursorIndex: state.modalIndex, selectedConversationId: state.selectedConversationId })
     : '';
+  const headline = formatQuotaHeadline(snap.quotaPools, snap.activeSession?.primaryModelId);
+  if (typeof document !== 'undefined') document.title = headline.text ? `Usage Monitor · ${headline.text}` : 'Usage Monitor';
+  const sessionTitle = !state.selectedConversationId
+    ? (snap.activeSession ? `Auto · ${snap.activeSession.title}` : 'Auto (Latest Active)')
+    : (snap.sessions.find((s) => s.conversationId === state.selectedConversationId)?.title || snap.activeSession?.title || 'Selected Session');
+  const tabsHtml = (['overview', 'steps', 'analytics', 'safety'] as MonitorTab[])
+    .map((t) => `<button type="button" class="tab-btn ${state.tab === t ? 'active' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`)
+    .join('');
 
-  root.innerHTML = `
-    <div class="shell">
-      <div class="topbar">
-        <div class="brand">
-          <span class="dot ${snap.lsConnected ? '' : 'off'}"></span>
-          <span>AGY Usage Monitor</span>
-        </div>
-        <div class="controls">
-          <button type="button" id="btn-session-picker" class="session-btn" title="Switch Session (Ctrl+K / Cmd+K)">
-            <span class="session-btn-label">${esc(getSessionButtonTitle(snap))}</span>
-            <kbd class="kbd-hint">${isMac ? '⌘K' : 'Ctrl K'}</kbd>
-          </button>
-          <select id="sel-agent" title="Filter Agent">${agentOpts}</select>
-          <button type="button" id="btn-live" class="${state.livePoll ? 'active' : ''}">${state.livePoll ? 'Auto (3s)' : 'Paused'}</button>
-          <button type="button" id="btn-refresh">Refresh</button>
-          <button type="button" id="btn-export">${state.copyStatus || 'Copy Report'}</button>
-        </div>
+  root.innerHTML = `<div class="shell">
+    <div class="topbar">
+      <div class="brand"><span class="dot ${snap.lsConnected ? '' : 'off'}"></span><span>Usage Monitor</span>${renderBrandQuotaPills(snap)}</div>
+      <div class="controls">
+        <button type="button" id="btn-session-picker" class="session-btn" title="Switch Session (Ctrl+K / Cmd+K)"><span class="session-btn-label">${esc(sessionTitle)}</span><kbd class="kbd-hint">${isMac ? '⌘K' : 'Ctrl K'}</kbd></button>
+        <select id="sel-agent" title="Filter Agent">${agentOpts}</select>
+        <button type="button" id="btn-live" class="${state.livePoll ? 'active' : ''}">${state.livePoll ? 'Auto (3s)' : 'Paused'}</button>
+        <button type="button" id="btn-refresh">Refresh</button>
+        <button type="button" id="btn-export">${state.copyStatus || 'Copy Report'}</button>
       </div>
-      <div class="tabs">
-        ${(['overview', 'steps', 'analytics', 'safety'] as MonitorTab[])
-          .map((t) => `<button type="button" class="tab-btn ${state.tab === t ? 'active' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`)
-          .join('')}
-      </div>
-      ${body}
-      ${modalHtml}
-    </div>`;
-
+    </div>
+    <div class="tabs">${tabsHtml}</div>
+    ${body}${modalHtml}
+  </div>`;
   wireEvents();
   if (state.modalOpen) {
-    const inp = document.getElementById('session-modal-input') as HTMLInputElement | null;
-    if (inp) {
-      inp.focus();
-      inp.setSelectionRange(state.modalQuery.length, state.modalQuery.length);
-    }
+    const inp = byId('session-modal-input') as HTMLInputElement | null;
+    if (inp) { inp.focus(); inp.setSelectionRange(state.modalQuery.length, state.modalQuery.length); }
   }
 }
 

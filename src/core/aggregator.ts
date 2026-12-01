@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { buildAnalyticsSummary, exportSessionMarkdown, normalizeRange } from './analytics.ts';
 import { LsClient } from './ls-client.ts';
 import { buildDynamicModelMap, type ClientModelConfigLike } from './pricing.ts';
-import { buildQuotaPools } from './quota-pools.ts';
+import { buildQuotaPools, buildQuotaPoolsFromSummary } from './quota-pools.ts';
 import { SafetyLogScanner } from './safety-scanner.ts';
 import { SqliteTrajectoryLedger } from './sqlite-ledger.ts';
 import { extractTrajectoryStepMetrics, summarizeSessionSteps } from './step-metrics.ts';
@@ -78,9 +78,15 @@ export class UsageAggregator {
     let lsError: string | null = null;
     let configs: ClientModelConfigLike[] = [];
     let planCredits: PlanCreditsSummary | null = null;
+    let quotaSummary: Awaited<ReturnType<LsClient['retrieveUserQuotaSummary']>> | null = null;
 
-    try {
-      const userRes = await this.lsClient.getUserStatus();
+    const [userResSettled, quotaSummarySettled] = await Promise.allSettled([
+      this.lsClient.getUserStatus(),
+      this.lsClient.retrieveUserQuotaSummary(),
+    ]);
+
+    if (userResSettled.status === 'fulfilled') {
+      const userRes = userResSettled.value;
       lsConnected = true;
       configs = userRes?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
       const ps = userRes?.userStatus?.planStatus;
@@ -94,12 +100,19 @@ export class UsageAggregator {
           monthlyFlowCredits: ps.planInfo?.monthlyFlowCredits ?? null,
         };
       }
-    } catch (err) {
+    } else {
+      const err = userResSettled.reason;
       lsError = err instanceof Error ? err.message : String(err);
     }
 
+    if (quotaSummarySettled.status === 'fulfilled') {
+      quotaSummary = quotaSummarySettled.value;
+      lsConnected = true;
+    }
+
     const dynamicMap = buildDynamicModelMap(configs);
-    const quotaPools = buildQuotaPools(configs, nowMs);
+    const summaryPools = buildQuotaPoolsFromSummary(quotaSummary, nowMs);
+    const quotaPools = summaryPools.length > 0 ? summaryPools : buildQuotaPools(configs, nowMs);
     const { sqliteConnected, roots, allById, childrenByParent } = this.ledger.listSessions(dynamicMap);
 
     const requestedId = String(query.conversationId || '').trim();

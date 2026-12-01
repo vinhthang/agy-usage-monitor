@@ -168,8 +168,17 @@ function exportSessionMarkdown(snapshot) {
   if (snapshot.quotaPools.length > 0) {
     lines.push("## Quota Pools");
     for (const q of snapshot.quotaPools) {
-      const pace = q.paceDeltaPct !== null ? ` | pace ${q.paceDeltaPct >= 0 ? "+" : ""}${q.paceDeltaPct}%` : "";
-      lines.push(`- **${q.label}**: ${q.remainingPct}% remaining${pace}`);
+      const parts = [];
+      if (q.fiveHour) {
+        parts.push(q.fiveHour.disabled ? "5h paused (weekly exhausted)" : `5h ${q.fiveHour.remainingPct}%`);
+      }
+      if (q.weekly) {
+        parts.push(`Weekly ${q.weekly.remainingPct}%`);
+      }
+      if (parts.length === 0) {
+        parts.push(`${q.remainingPct}% remaining`);
+      }
+      lines.push(`- **${q.label}**: ${parts.join(" | ")}`);
     }
     lines.push("");
   }
@@ -303,6 +312,9 @@ var LsClient = class {
   async getUserStatus() {
     return this.callRpc("GetUserStatus", {});
   }
+  async retrieveUserQuotaSummary() {
+    return this.callRpc("RetrieveUserQuotaSummary", {});
+  }
   async getCascadeTrajectory(cascadeId) {
     return this.callRpc("GetCascadeTrajectory", { cascadeId });
   }
@@ -417,23 +429,107 @@ function estimateStepCostUsd(modelId, uncachedInputTokens, cacheReadTokens, outp
 // src/core/quota-pools.ts
 var FIVE_HOURS_SEC = 5 * 3600;
 var SEVEN_DAYS_SEC = 7 * 24 * 3600;
-function classifyPool(modelId, label, resetInSeconds) {
-  const id = `${modelId} ${label}`.toLowerCase();
+function classifyPool(modelIdOrGroup, label, resetInSeconds) {
+  const id = `${modelIdOrGroup} ${label}`.toLowerCase();
   if (id.includes("gemini") || id.includes("orchestrator")) {
     if (resetInSeconds !== null && resetInSeconds > FIVE_HOURS_SEC) {
       return { poolId: "gemini-4-weekly", label: "Gemini 4 (Weekly)" };
     }
     return { poolId: "gemini-4", label: "Gemini 4" };
   }
-  if (id.includes("claude") || id.includes("gpt") || id.includes("opus") || id.includes("sonnet")) {
+  if (id.includes("claude") || id.includes("gpt") || id.includes("opus") || id.includes("sonnet") || id.includes("3p")) {
     return { poolId: "claude-gpt", label: "Claude & GPT" };
   }
-  const fallback = label.split(/\s+\(/)[0]?.trim() || modelId || "Other";
+  const fallback = label.split(/\s+\(/)[0]?.trim() || modelIdOrGroup || "Other";
   return { poolId: fallback.toLowerCase().replace(/[^a-z0-9]+/g, "-"), label: fallback };
 }
 function clampPct(v) {
   if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(100, v));
+}
+function buildWindowBucket(params) {
+  const windowDurationSec = params.window === "weekly" ? SEVEN_DAYS_SEC : FIVE_HOURS_SEC;
+  const expectedRemainingPct = !params.disabled && params.resetInSeconds !== null ? Number(clampPct(params.resetInSeconds / windowDurationSec * 100).toFixed(1)) : null;
+  const remainingRounded = Number(clampPct(params.remainingPct).toFixed(1));
+  const paceDeltaPct = !params.disabled && expectedRemainingPct !== null ? Number((remainingRounded - expectedRemainingPct).toFixed(1)) : null;
+  return {
+    bucketId: params.bucketId,
+    window: params.window,
+    label: params.window === "weekly" ? "Weekly" : "5-Hour",
+    remainingPct: remainingRounded,
+    disabled: params.disabled,
+    description: params.description,
+    resetTimeIso: params.resetTimeIso,
+    resetInSeconds: params.resetInSeconds,
+    windowDurationSec,
+    expectedRemainingPct,
+    paceDeltaPct
+  };
+}
+function parseSummaryBucket(raw, nowMs) {
+  const bucketId = String(raw?.bucketId || "").trim() || "unknown";
+  const disabled = raw?.disabled === true;
+  const resetTimeIso = typeof raw?.resetTime === "string" && raw.resetTime.trim() ? raw.resetTime.trim() : null;
+  const resetMs = resetTimeIso ? Date.parse(resetTimeIso) : NaN;
+  const resetInSeconds = Number.isFinite(resetMs) && resetMs > 0 ? Math.max(0, Math.round((resetMs - nowMs) / 1e3)) : null;
+  let remainingFraction = null;
+  if (typeof raw?.remainingFraction === "number" && Number.isFinite(raw.remainingFraction)) {
+    remainingFraction = raw.remainingFraction;
+  } else if (!disabled && Number.isFinite(resetMs) && resetMs > nowMs) {
+    remainingFraction = 0;
+  } else if (disabled) {
+    remainingFraction = 1;
+  }
+  if (remainingFraction === null) return null;
+  const rawWin = String(raw?.window || "").toLowerCase();
+  const isWeekly = rawWin.includes("week") || bucketId.toLowerCase().includes("weekly") || resetInSeconds !== null && resetInSeconds > FIVE_HOURS_SEC;
+  return buildWindowBucket({
+    bucketId,
+    window: isWeekly ? "weekly" : "5h",
+    remainingPct: remainingFraction * 100,
+    disabled,
+    description: String(raw?.description || "").trim(),
+    resetTimeIso,
+    resetInSeconds
+  });
+}
+function parseGroupModels(description) {
+  const clean = String(description || "").replace(/^Models within this group:\s*/i, "").trim();
+  if (!clean) return [];
+  return clean.split(",").map((s) => s.trim()).filter((m) => m && !/argon/i.test(m));
+}
+function buildQuotaPoolsFromSummary(rawSummary, nowMs = Date.now()) {
+  const groups = rawSummary?.response?.groups;
+  if (!Array.isArray(groups) || groups.length === 0) return [];
+  const out = [];
+  for (const grp of groups) {
+    const rawName = String(grp?.displayName || "").trim();
+    const rawBuckets = Array.isArray(grp?.buckets) ? grp.buckets : [];
+    const parsedBuckets = rawBuckets.map((b) => parseSummaryBucket(b, nowMs)).filter((b) => b !== null);
+    if (parsedBuckets.length === 0) continue;
+    const fiveHour = parsedBuckets.find((b) => b.window === "5h") || null;
+    const weekly = parsedBuckets.find((b) => b.window === "weekly") || null;
+    const ordered = [fiveHour, weekly].filter((b) => b !== null);
+    const active = ordered.filter((b) => !b.disabled);
+    const tightest = (active.length > 0 ? active : ordered).slice().sort((a, b) => a.remainingPct - b.remainingPct)[0];
+    const { poolId, label } = classifyPool(rawName, rawName, null);
+    out.push({
+      poolId,
+      label,
+      remainingPct: tightest.remainingPct,
+      resetTimeIso: tightest.resetTimeIso,
+      resetInSeconds: tightest.resetInSeconds,
+      windowDurationSec: tightest.windowDurationSec,
+      expectedRemainingPct: tightest.expectedRemainingPct,
+      paceDeltaPct: tightest.paceDeltaPct,
+      fiveHour,
+      weekly,
+      buckets: ordered,
+      models: parseGroupModels(String(grp?.description || ""))
+    });
+  }
+  out.sort((a, b) => a.remainingPct - b.remainingPct || a.label.localeCompare(b.label));
+  return out;
 }
 function buildQuotaPools(configs = [], nowMs = Date.now()) {
   const buckets = /* @__PURE__ */ new Map();
@@ -472,19 +568,28 @@ function buildQuotaPools(configs = [], nowMs = Date.now()) {
   }
   const out = [];
   for (const b of buckets.values()) {
-    const windowDurationSec = b.resetInSeconds !== null && b.resetInSeconds > FIVE_HOURS_SEC ? SEVEN_DAYS_SEC : FIVE_HOURS_SEC;
-    const expectedRemainingPct = b.resetInSeconds !== null ? Number(clampPct(b.resetInSeconds / windowDurationSec * 100).toFixed(1)) : null;
-    const remainingRounded = Number(b.remainingPct.toFixed(1));
-    const paceDeltaPct = expectedRemainingPct !== null ? Number((remainingRounded - expectedRemainingPct).toFixed(1)) : null;
+    const win = b.resetInSeconds !== null && b.resetInSeconds > FIVE_HOURS_SEC ? "weekly" : "5h";
+    const wb = buildWindowBucket({
+      bucketId: `${b.poolId}-${win}`,
+      window: win,
+      remainingPct: b.remainingPct,
+      disabled: false,
+      description: "",
+      resetTimeIso: b.resetTimeIso,
+      resetInSeconds: b.resetInSeconds
+    });
     out.push({
       poolId: b.poolId,
       label: b.label,
-      remainingPct: remainingRounded,
-      resetTimeIso: b.resetTimeIso,
-      resetInSeconds: b.resetInSeconds,
-      windowDurationSec,
-      expectedRemainingPct,
-      paceDeltaPct,
+      remainingPct: wb.remainingPct,
+      resetTimeIso: wb.resetTimeIso,
+      resetInSeconds: wb.resetInSeconds,
+      windowDurationSec: wb.windowDurationSec,
+      expectedRemainingPct: wb.expectedRemainingPct,
+      paceDeltaPct: wb.paceDeltaPct,
+      fiveHour: win === "5h" ? wb : null,
+      weekly: win === "weekly" ? wb : null,
+      buckets: [wb],
       models: Array.from(b.models)
     });
   }
@@ -1164,8 +1269,13 @@ var UsageAggregator = class {
     let lsError = null;
     let configs = [];
     let planCredits = null;
-    try {
-      const userRes = await this.lsClient.getUserStatus();
+    let quotaSummary = null;
+    const [userResSettled, quotaSummarySettled] = await Promise.allSettled([
+      this.lsClient.getUserStatus(),
+      this.lsClient.retrieveUserQuotaSummary()
+    ]);
+    if (userResSettled.status === "fulfilled") {
+      const userRes = userResSettled.value;
       lsConnected = true;
       configs = userRes?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
       const ps = userRes?.userStatus?.planStatus;
@@ -1179,11 +1289,17 @@ var UsageAggregator = class {
           monthlyFlowCredits: ps.planInfo?.monthlyFlowCredits ?? null
         };
       }
-    } catch (err) {
+    } else {
+      const err = userResSettled.reason;
       lsError = err instanceof Error ? err.message : String(err);
     }
+    if (quotaSummarySettled.status === "fulfilled") {
+      quotaSummary = quotaSummarySettled.value;
+      lsConnected = true;
+    }
     const dynamicMap = buildDynamicModelMap(configs);
-    const quotaPools = buildQuotaPools(configs, nowMs);
+    const summaryPools = buildQuotaPoolsFromSummary(quotaSummary, nowMs);
+    const quotaPools = summaryPools.length > 0 ? summaryPools : buildQuotaPools(configs, nowMs);
     const { sqliteConnected, roots, allById, childrenByParent } = this.ledger.listSessions(dynamicMap);
     const requestedId = String(query.conversationId || "").trim();
     const selectedRoot = requestedId && (allById.get(requestedId) || roots.find((r) => r.conversationId === requestedId)) || roots.find((r) => r.status.includes("RUNNING")) || roots[0] || null;
@@ -1268,12 +1384,27 @@ import { fileURLToPath } from "node:url";
 // src/server/tool-defs.ts
 var APP_RESOURCE_URI = "ui://agy-usage-monitor/app.html";
 var APP_MIME_TYPE = "text/html;profile=mcp-app";
-function getToolDefinitions() {
+function formatDynamicMonitorTitle(quotaPools = []) {
+  const primary = quotaPools.find((q) => q.poolId === "gemini-4") || quotaPools.find((q) => q.fiveHour || q.weekly) || quotaPools[0];
+  if (!primary) return "Usage Monitor";
+  const parts = [];
+  if (primary.fiveHour && !primary.fiveHour.disabled) {
+    parts.push(`5h ${Math.round(primary.fiveHour.remainingPct)}%`);
+  }
+  if (primary.weekly && !primary.weekly.disabled) {
+    parts.push(`Wk ${Math.round(primary.weekly.remainingPct)}%`);
+  }
+  if (parts.length === 0 && primary.buckets.length === 0) {
+    parts.push(`${Math.round(primary.remainingPct)}%`);
+  }
+  return parts.length > 0 ? `Usage Monitor \xB7 ${parts.join(" \xB7 ")}` : "Usage Monitor";
+}
+function getToolDefinitions(dynamicTitle = "Usage Monitor") {
   return [
     {
       name: "open_usage_monitor",
-      title: "Usage Monitor",
-      description: "Open the read-only Antigravity Usage & Speed Monitor UI (live TPS, TTFT, context breakdown, quota pacing, subagent steps, analytics, and safety monitor).",
+      title: dynamicTitle,
+      description: "Open the read-only Antigravity Usage & Speed Monitor UI (live TPS, TTFT, context breakdown, 5h + weekly quota pacing, subagent steps, analytics, and safety monitor).",
       inputSchema: {
         type: "object",
         properties: {
@@ -1298,8 +1429,8 @@ function getToolDefinitions() {
         },
         "com.google.antigravity/ui": {
           entrypoints: [
-            { type: "aux_pane", title: "Usage Monitor" },
-            { type: "global", title: "Usage Monitor" }
+            { type: "aux_pane", title: dynamicTitle },
+            { type: "global", title: dynamicTitle }
           ]
         }
       }
@@ -1338,7 +1469,12 @@ function getToolDefinitions() {
 }
 function formatToolSummaryText(snapshot) {
   const s = snapshot.activeSession;
-  const quotaStr = snapshot.quotaPools.length > 0 ? snapshot.quotaPools.map((q) => `${q.label}: ${q.remainingPct}%`).join(", ") : "Unavailable";
+  const quotaStr = snapshot.quotaPools.length > 0 ? snapshot.quotaPools.map((q) => {
+    const winParts = [];
+    if (q.fiveHour) winParts.push(q.fiveHour.disabled ? "5h paused" : `5h ${q.fiveHour.remainingPct}%`);
+    if (q.weekly) winParts.push(`Wk ${q.weekly.remainingPct}%`);
+    return `${q.label}: ${winParts.length ? winParts.join(" / ") : `${q.remainingPct}%`}`;
+  }).join(", ") : "Unavailable";
   if (!s) {
     return `AGY Usage Monitor ready. LS=${snapshot.lsConnected ? "connected" : "offline"}, Quotas=[${quotaStr}]`;
   }
@@ -1360,6 +1496,8 @@ function defaultAppHtmlPath() {
 }
 var McpStdioServer = class {
   deps;
+  lastEmittedTitle = null;
+  activeOutput = null;
   constructor(deps) {
     this.deps = deps;
   }
@@ -1369,6 +1507,20 @@ var McpStdioServer = class {
       return "<!doctype html><html><body><p>AGY Usage Monitor bundle not built. Run npm run build.</p></body></html>";
     }
     return readFileSync4(htmlPath, "utf8");
+  }
+  maybeNotifyTitleChanged(pools) {
+    const nextTitle = formatDynamicMonitorTitle(pools);
+    if (this.lastEmittedTitle === null) {
+      this.lastEmittedTitle = nextTitle;
+      return;
+    }
+    if (nextTitle !== this.lastEmittedTitle) {
+      this.lastEmittedTitle = nextTitle;
+      if (this.activeOutput) {
+        this.activeOutput.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}
+`);
+      }
+    }
   }
   async handleRequest(req) {
     const method = String(req.method || "");
@@ -1386,14 +1538,25 @@ var McpStdioServer = class {
         return ok({
           protocolVersion: clientProto,
           capabilities: {
-            tools: { listChanged: false },
+            tools: { listChanged: true },
             resources: { subscribe: false, listChanged: false }
           },
           serverInfo: { name: "agy-usage-monitor", version: "0.1.0" }
         });
       }
       if (method === "ping") return ok({});
-      if (method === "tools/list") return ok({ tools: getToolDefinitions() });
+      if (method === "tools/list") {
+        let dynamicTitle = this.lastEmittedTitle || "Usage Monitor";
+        if (this.deps.getQuotaPools) {
+          try {
+            const pools = await this.deps.getQuotaPools();
+            dynamicTitle = formatDynamicMonitorTitle(pools);
+          } catch {
+          }
+        }
+        this.lastEmittedTitle = dynamicTitle;
+        return ok({ tools: getToolDefinitions(dynamicTitle) });
+      }
       if (method === "resources/list") {
         return ok({
           resources: [
@@ -1429,6 +1592,7 @@ var McpStdioServer = class {
             conversationId: args.conversationId,
             range: args.range
           });
+          this.maybeNotifyTitleChanged(snapshot.quotaPools);
           return ok({
             content: [{ type: "text", text: formatToolSummaryText(snapshot) }],
             structuredContent: { ...snapshot, initialTab: args.tab || "overview" }
@@ -1440,6 +1604,7 @@ var McpStdioServer = class {
             range: args.range,
             agentFilter: args.agentFilter
           });
+          this.maybeNotifyTitleChanged(snapshot.quotaPools);
           return ok({ content: [{ type: "text", text: "ok" }], structuredContent: snapshot });
         }
         if (name === "app_export_markdown") {
@@ -1458,6 +1623,7 @@ var McpStdioServer = class {
     }
   }
   attach(input, output) {
+    this.activeOutput = output;
     let buffer = "";
     let chain = Promise.resolve();
     const processLine = (line) => {
@@ -1495,8 +1661,41 @@ var McpStdioServer = class {
 
 // src/server/index.ts
 var aggregator = new UsageAggregator();
+var quotaLsClient = new LsClient({ timeoutMs: 2e3 });
+var cachedPools = { atMs: 0, pools: [] };
+async function getQuickQuotaPools() {
+  const now = Date.now();
+  if (now - cachedPools.atMs < 15e3 && cachedPools.pools.length > 0) {
+    return cachedPools.pools;
+  }
+  try {
+    const sum = await quotaLsClient.retrieveUserQuotaSummary();
+    const pools = buildQuotaPoolsFromSummary(sum, now);
+    if (pools.length > 0) {
+      cachedPools = { atMs: now, pools };
+      return pools;
+    }
+  } catch {
+  }
+  try {
+    const us = await quotaLsClient.getUserStatus();
+    const configs = us?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+    const pools = buildQuotaPools(configs, now);
+    cachedPools = { atMs: now, pools };
+    return pools;
+  } catch {
+    return cachedPools.pools;
+  }
+}
 var server = new McpStdioServer({
-  getSnapshot: (query) => aggregator.getSnapshot(query),
+  getQuotaPools: getQuickQuotaPools,
+  getSnapshot: async (query) => {
+    const snap = await aggregator.getSnapshot(query);
+    if (snap.quotaPools.length > 0) {
+      cachedPools = { atMs: snap.generatedAtMs, pools: snap.quotaPools };
+    }
+    return snap;
+  },
   exportMarkdown: async (query) => {
     const snap = await aggregator.getSnapshot(query);
     return exportSessionMarkdown(snap);

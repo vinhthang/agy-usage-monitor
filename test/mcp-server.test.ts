@@ -79,7 +79,46 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
         steps: [],
         totalStepsCount: 0,
         sessions: [],
-        quotaPools: [],
+        quotaPools: [
+          {
+            poolId: 'gemini-4',
+            label: 'Gemini 4',
+            remainingPct: 50.1,
+            resetTimeIso: '2026-12-03T07:47:13Z',
+            resetInSeconds: 180000,
+            windowDurationSec: 604800,
+            expectedRemainingPct: 29.8,
+            paceDeltaPct: 20.3,
+            fiveHour: {
+              bucketId: 'gemini-5h',
+              window: '5h' as const,
+              label: '5-Hour',
+              remainingPct: 92.2,
+              disabled: false,
+              description: '',
+              resetTimeIso: '2026-12-01T04:01:40Z',
+              resetInSeconds: 1800,
+              windowDurationSec: 18000,
+              expectedRemainingPct: 10,
+              paceDeltaPct: 82.2,
+            },
+            weekly: {
+              bucketId: 'gemini-weekly',
+              window: 'weekly' as const,
+              label: 'Weekly',
+              remainingPct: 50.1,
+              disabled: false,
+              description: '',
+              resetTimeIso: '2026-12-03T07:47:13Z',
+              resetInSeconds: 180000,
+              windowDurationSec: 604800,
+              expectedRemainingPct: 29.8,
+              paceDeltaPct: 20.3,
+            },
+            buckets: [],
+            models: ['Gemini 4 Neon'],
+          },
+        ],
         planCredits: null,
         analytics: {
           range: '7d' as const,
@@ -111,9 +150,11 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
         },
       };
 
+      let currentPools = fakeSnapshot.quotaPools;
       const server = new McpStdioServer({
         appHtmlPath: htmlPath,
-        getSnapshot: async () => fakeSnapshot,
+        getQuotaPools: async () => currentPools,
+        getSnapshot: async () => ({ ...fakeSnapshot, quotaPools: currentPools }),
         exportMarkdown: async () => '# Report',
       });
 
@@ -129,16 +170,52 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
 
       assert.equal(replies.length, 6);
 
-      const toolsRes = replies[1].result as { tools: Array<{ name: string; _meta?: Record<string, unknown> }> };
+      const initRes = replies[0].result as { capabilities: { tools: { listChanged: boolean } } };
+      assert.equal(initRes.capabilities.tools.listChanged, true);
+
+      const toolsRes = replies[1].result as {
+        tools: Array<{ name: string; title?: string; _meta?: Record<string, unknown> }>;
+      };
       const openTool = toolsRes.tools.find((t) => t.name === 'open_usage_monitor');
       const pollTool = toolsRes.tools.find((t) => t.name === 'app_get_snapshot');
       assert.ok(openTool);
       assert.ok(pollTool);
+      assert.equal(openTool.title, 'Usage Monitor · 5h 92% · Wk 50%');
+      const entrypoints = (openTool._meta?.['com.google.antigravity/ui'] as { entrypoints: Array<{ title: string }> }).entrypoints;
+      assert.equal(entrypoints[0].title, 'Usage Monitor · 5h 92% · Wk 50%');
+      assert.equal(entrypoints[1].title, 'Usage Monitor · 5h 92% · Wk 50%');
       assert.equal((openTool._meta?.ui as { resourceUri: string }).resourceUri, 'ui://agy-usage-monitor/app.html');
       assert.deepEqual(
         (pollTool._meta?.ui as { visibility: string[] }).visibility,
         ['app']
       );
+
+      // Verify notifications/tools/list_changed fires when quota percentages change
+      currentPools = [
+        {
+          ...fakeSnapshot.quotaPools[0],
+          fiveHour: { ...fakeSnapshot.quotaPools[0].fiveHour!, remainingPct: 88.4 },
+        },
+      ];
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const emitted: Array<Record<string, unknown>> = [];
+      let buf = '';
+      await new Promise<void>((resolve) => {
+        output.on('data', (c: Buffer) => {
+          buf += c.toString('utf8');
+          const lines = buf.split('\n');
+          buf = lines.pop() ?? '';
+          for (const l of lines) if (l.trim()) emitted.push(JSON.parse(l) as Record<string, unknown>);
+          if (emitted.length >= 2) resolve();
+        });
+        server.attach(input, output);
+        input.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'app_get_snapshot', arguments: {} } })}\n`
+        );
+        input.end();
+      });
+      assert.ok(emitted.some((m) => m.method === 'notifications/tools/list_changed'));
 
       const resRead = replies[3].result as { contents: Array<{ mimeType: string; text: string }> };
       assert.equal(resRead.contents[0].mimeType, 'text/html;profile=mcp-app');

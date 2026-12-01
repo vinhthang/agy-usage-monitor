@@ -9,7 +9,8 @@ describe('cli-statusline formatter & --print-config', () => {
       model: { id: 'gemini-4-neon-high', display_name: 'Gemini 4 Neon (High)' },
       context_window: { used_percentage: 42.3, total_input_tokens: 84600, context_window_size: 200000 },
       quota: {
-        'gemini-4': { remaining_fraction: 0.78, reset_in_seconds: 3600 },
+        'gemini-5h': { remaining_fraction: 0.92, reset_in_seconds: 1800 },
+        'gemini-weekly': { remaining_fraction: 0.5, reset_in_seconds: 180000 },
       },
       subagents: [
         { name: 'research', role: 'research', status: 'running' },
@@ -22,7 +23,8 @@ describe('cli-statusline formatter & --print-config', () => {
     const plain = line.replace(/\x1b\[[0-9;]*m/g, '');
     assert.ok(plain.includes('Gemini 4 Neon (High)'));
     assert.ok(plain.includes('42%'));
-    assert.ok(plain.includes('78%'));
+    assert.ok(plain.includes('5h 92%'));
+    assert.ok(plain.includes('wk 50%'));
     assert.ok(plain.includes('$0.123'));
     assert.ok(plain.length <= 120);
 

@@ -202,8 +202,17 @@ export function exportSessionMarkdown(snapshot: DashboardSnapshot): string {
   if (snapshot.quotaPools.length > 0) {
     lines.push('## Quota Pools');
     for (const q of snapshot.quotaPools) {
-      const pace = q.paceDeltaPct !== null ? ` | pace ${q.paceDeltaPct >= 0 ? '+' : ''}${q.paceDeltaPct}%` : '';
-      lines.push(`- **${q.label}**: ${q.remainingPct}% remaining${pace}`);
+      const parts: string[] = [];
+      if (q.fiveHour) {
+        parts.push(q.fiveHour.disabled ? '5h paused (weekly exhausted)' : `5h ${q.fiveHour.remainingPct}%`);
+      }
+      if (q.weekly) {
+        parts.push(`Weekly ${q.weekly.remainingPct}%`);
+      }
+      if (parts.length === 0) {
+        parts.push(`${q.remainingPct}% remaining`);
+      }
+      lines.push(`- **${q.label}**: ${parts.join(' | ')}`);
     }
     lines.push('');
   }

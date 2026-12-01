@@ -1,4 +1,4 @@
-import type { AnomalyFlag, DashboardSnapshot, HistoryRange, StepMetricsRow } from '../core/types.ts';
+import type { AnomalyFlag, DashboardSnapshot, HistoryRange, QuotaWindowBucket, StepMetricsRow } from '../core/types.ts';
 import { renderDailyBarChart, renderHeatmap90d } from './charts.ts';
 import {
   esc,
@@ -9,6 +9,7 @@ import {
   fmtUsd,
   formatAnomalyLabel,
   formatPaceBadge,
+  formatQuotaHeadline,
   formatSafetyMonitorName,
 } from './format.ts';
 
@@ -20,9 +21,54 @@ export interface ViewState {
   sortDesc: boolean;
 }
 
+function renderQuotaBucketRow(b: QuotaWindowBucket): string {
+  const title = b.window === 'weekly' ? 'Weekly Limit' : '5-Hour Limit';
+  if (b.disabled) {
+    return `<div class="quota-subrow muted"><span>${title}</span><span>Paused (weekly limit reached)</span></div>`;
+  }
+  const cls = b.remainingPct <= 15 ? 'bad' : b.remainingPct <= 35 ? 'warn' : '';
+  const pace = b.remainingPct <= 0 ? null : formatPaceBadge(b.paceDeltaPct);
+  const badgeHtml =
+    b.remainingPct <= 0
+      ? ' <span class="badge bad">Exhausted</span>'
+      : pace
+        ? ` <span class="badge ${pace.cls}" title="${esc(pace.tooltip)}">${esc(pace.label)}</span>`
+        : '';
+  const tick =
+    b.expectedRemainingPct !== null
+      ? `<div class="pace-tick" style="left:${b.expectedRemainingPct}%" title="Linear even-pace target: ${b.expectedRemainingPct}% remaining"></div>`
+      : '';
+  return `<div class="quota-bucket">
+    <div class="quota-subrow">
+      <span>${title}</span>
+      <span class="muted">${b.remainingPct}% remaining · resets in ${esc(fmtDurationSec(b.resetInSeconds))}${badgeHtml}</span>
+    </div>
+    <div class="quota-bar-wrap">
+      <div class="quota-bar-fill ${cls}" style="width:${b.remainingPct}%"></div>
+      ${tick}
+    </div>
+  </div>`;
+}
+
+export function renderBrandQuotaPills(snap: DashboardSnapshot): string {
+  const h = formatQuotaHeadline(snap.quotaPools, snap.activeSession?.primaryModelId);
+  if (!h.text) return '';
+  const pill = (label: string, pct: number | null) => {
+    if (pct === null) return '';
+    const cls = pct <= 15 ? 'bad' : pct <= 35 ? 'warn' : 'ok';
+    return `<span class="badge ${cls}">${label} ${pct}%</span>`;
+  };
+  const pills = `${pill('5h', h.fiveHourPct)}${pill('Wk', h.weeklyPct)}`;
+  return pills || `<span class="badge">${esc(h.text)}</span>`;
+}
+
 export function renderOverview(snap: DashboardSnapshot): string {
   const s = snap.activeSession;
-  const tightest = snap.quotaPools[0];
+  const headline = formatQuotaHeadline(snap.quotaPools, s?.primaryModelId);
+  const exhaustedOther = snap.quotaPools.find(
+    (q) => q.label !== headline.poolLabel && q.remainingPct <= 0
+  );
+  const quotaSub = exhaustedOther ? `${headline.poolLabel} · ${exhaustedOther.label}: Wk 0%` : headline.poolLabel;
   const totTok = s ? s.totalUncachedInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
   const ctxCached = s?.latestCacheHitPct ?? 0;
   const ctxUncached = s && s.latestContextTokens > 0 && s.latestCacheHitPct !== null
@@ -32,24 +78,10 @@ export function renderOverview(snap: DashboardSnapshot): string {
   const quotasHtml = snap.quotaPools.length
     ? snap.quotaPools
         .map((q) => {
-          const cls = q.remainingPct <= 15 ? 'bad' : q.remainingPct <= 35 ? 'warn' : '';
-          const pace = formatPaceBadge(q.paceDeltaPct);
-          const paceHtml = pace
-            ? ` <span class="badge ${pace.cls}" title="${esc(pace.tooltip)}">${esc(pace.label)}</span>`
-            : '';
-          const tick = q.expectedRemainingPct !== null
-            ? `<div class="pace-tick" style="left:${q.expectedRemainingPct}%" title="Linear even-pace target: ${q.expectedRemainingPct}% remaining"></div>`
-            : '';
-          return `<div>
-            <div class="quota-head">
-              <strong>${esc(q.label)}</strong>
-              <span class="muted">${q.remainingPct}% remaining · resets in ${esc(fmtDurationSec(q.resetInSeconds))}${paceHtml}</span>
-            </div>
-            <div class="quota-bar-wrap">
-              <div class="quota-bar-fill ${cls}" style="width:${q.remainingPct}%"></div>
-              ${tick}
-            </div>
-          </div>`;
+          const rows = q.buckets.length
+            ? q.buckets.map(renderQuotaBucketRow).join('')
+            : `<div class="quota-subrow"><span>${q.remainingPct}% remaining · resets in ${esc(fmtDurationSec(q.resetInSeconds))}</span></div>`;
+          return `<div class="quota-group"><div class="quota-head"><strong>${esc(q.label)}</strong></div>${rows}</div>`;
         })
         .join('')
     : '<div class="empty">No active Language Server quota data.</div>';
@@ -71,7 +103,7 @@ export function renderOverview(snap: DashboardSnapshot): string {
       <div class="card"><div class="metric-label">Output Speed</div><div class="metric-val">${s?.avgTps !== null && s?.avgTps !== undefined ? `${s.avgTps.toFixed(1)} tok/s` : '—'}</div><div class="metric-sub">${esc(s?.primaryModelLabel || 'No model')}</div></div>
       <div class="card"><div class="metric-label">Avg TTFT</div><div class="metric-val">${s?.avgTtftMs !== null && s?.avgTtftMs !== undefined ? `${fmtInt(s.avgTtftMs)} ms` : '—'}</div><div class="metric-sub">${s ? `${fmtInt(snap.totalStepsCount || s.stepCount)} model turns` : 'No active session'}</div></div>
       <div class="card"><div class="metric-label">Active Context</div><div class="metric-val">${s ? fmtTokens(s.latestContextTokens) : '0'}</div><div class="metric-sub">Cache hit ${s?.latestCacheHitPct !== null && s?.latestCacheHitPct !== undefined ? `${s.latestCacheHitPct.toFixed(1)}%` : '—'}</div></div>
-      <div class="card"><div class="metric-label">Lowest Quota</div><div class="metric-val">${tightest ? `${tightest.remainingPct}%` : '—'}</div><div class="metric-sub">${tightest ? esc(tightest.label) : 'No active quota data'}</div></div>
+      <div class="card"><div class="metric-label">Quota (5h / Wk)</div><div class="metric-val">${headline.text ? esc(headline.text) : '—'}</div><div class="metric-sub">${esc(quotaSub)}</div></div>
       <div class="card"><div class="metric-label">Session Tokens</div><div class="metric-val">${fmtTokens(totTok)}</div><div class="metric-sub">Out ${s ? fmtTokens(s.totalOutputTokens) : '0'} · Think ${s ? fmtTokens(s.totalThinkingTokens) : '0'}</div></div>
       <div class="card"><div class="metric-label">Est. API Cost</div><div class="metric-val">${fmtUsd(s?.totalCostUsd)}</div><div class="metric-sub">${esc(costSub)}</div></div>
     </div>

@@ -61,6 +61,20 @@ export interface StepMetricsRow {
   anomalies: AnomalyFlag[];
 }
 
+export interface QuotaWindowBucket {
+  bucketId: string;
+  window: '5h' | 'weekly';
+  label: string;
+  remainingPct: number;
+  disabled: boolean;
+  description: string;
+  resetTimeIso: string | null;
+  resetInSeconds: number | null;
+  windowDurationSec: number;
+  expectedRemainingPct: number | null;
+  paceDeltaPct: number | null;
+}
+
 export interface QuotaPoolSummary {
   poolId: string;
   label: string;
@@ -70,6 +84,9 @@ export interface QuotaPoolSummary {
   windowDurationSec: number;
   expectedRemainingPct: number | null;
   paceDeltaPct: number | null;
+  fiveHour: QuotaWindowBucket | null;
+  weekly: QuotaWindowBucket | null;
+  buckets: QuotaWindowBucket[];
   models: string[];
 }
 

@@ -36,6 +36,27 @@ export interface TrajectoryResponse {
   };
 }
 
+export interface QuotaSummaryBucketRaw {
+  bucketId?: string;
+  displayName?: string;
+  description?: string;
+  window?: string;
+  remainingFraction?: number;
+  resetTime?: string;
+  disabled?: boolean;
+}
+
+export interface UserQuotaSummaryResponse {
+  response?: {
+    groups?: Array<{
+      displayName?: string;
+      description?: string;
+      buckets?: QuotaSummaryBucketRaw[];
+    }>;
+    description?: string;
+  };
+}
+
 function isLoopbackAddress(rawAddr: string): boolean {
   const clean = String(rawAddr || '').trim();
   if (!clean) return false;
@@ -176,6 +197,10 @@ export class LsClient {
 
   async getUserStatus(): Promise<UserStatusResponse> {
     return this.callRpc<UserStatusResponse>('GetUserStatus', {});
+  }
+
+  async retrieveUserQuotaSummary(): Promise<UserQuotaSummaryResponse> {
+    return this.callRpc<UserQuotaSummaryResponse>('RetrieveUserQuotaSummary', {});
   }
 
   async getCascadeTrajectory(cascadeId: string): Promise<TrajectoryResponse> {

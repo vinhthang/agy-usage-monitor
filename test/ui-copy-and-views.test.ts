@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DashboardSnapshot, SessionSummaryRecord } from '../src/core/types.ts';
-import { formatAnomalyLabel, formatPaceBadge, formatSafetyMonitorName } from '../src/ui/format.ts';
+import {
+  formatAnomalyLabel,
+  formatPaceBadge,
+  formatQuotaHeadline,
+  formatSafetyMonitorName,
+} from '../src/ui/format.ts';
 import { renderOverview, renderSafety, renderSteps, type ViewState } from '../src/ui/views.ts';
 import { filterSessionsForModal } from '../src/ui/session-modal.ts';
 
@@ -86,13 +91,132 @@ function makeSnapshot(): DashboardSnapshot {
       {
         poolId: 'gemini-4',
         label: 'Gemini 4',
-        remainingPct: 95.3,
-        resetTimeIso: '2026-12-01T05:00:00Z',
-        resetInSeconds: 2940,
-        windowDurationSec: 18000,
-        expectedRemainingPct: 16.4,
-        paceDeltaPct: 78.9,
+        remainingPct: 50.1,
+        resetTimeIso: '2026-12-03T07:47:13Z',
+        resetInSeconds: 180000,
+        windowDurationSec: 604800,
+        expectedRemainingPct: 29.8,
+        paceDeltaPct: 20.3,
+        fiveHour: {
+          bucketId: 'gemini-5h',
+          window: '5h',
+          label: '5-Hour',
+          remainingPct: 92.2,
+          disabled: false,
+          description: '',
+          resetTimeIso: '2026-12-01T05:00:00Z',
+          resetInSeconds: 2940,
+          windowDurationSec: 18000,
+          expectedRemainingPct: 16.4,
+          paceDeltaPct: 75.8,
+        },
+        weekly: {
+          bucketId: 'gemini-weekly',
+          window: 'weekly',
+          label: 'Weekly',
+          remainingPct: 50.1,
+          disabled: false,
+          description: '',
+          resetTimeIso: '2026-12-03T07:47:13Z',
+          resetInSeconds: 180000,
+          windowDurationSec: 604800,
+          expectedRemainingPct: 29.8,
+          paceDeltaPct: 20.3,
+        },
+        buckets: [
+          {
+            bucketId: 'gemini-5h',
+            window: '5h',
+            label: '5-Hour',
+            remainingPct: 92.2,
+            disabled: false,
+            description: '',
+            resetTimeIso: '2026-12-01T05:00:00Z',
+            resetInSeconds: 2940,
+            windowDurationSec: 18000,
+            expectedRemainingPct: 16.4,
+            paceDeltaPct: 75.8,
+          },
+          {
+            bucketId: 'gemini-weekly',
+            window: 'weekly',
+            label: 'Weekly',
+            remainingPct: 50.1,
+            disabled: false,
+            description: '',
+            resetTimeIso: '2026-12-03T07:47:13Z',
+            resetInSeconds: 180000,
+            windowDurationSec: 604800,
+            expectedRemainingPct: 29.8,
+            paceDeltaPct: 20.3,
+          },
+        ],
         models: ['Gemini 4 Neon (High)'],
+      },
+      {
+        poolId: 'claude-gpt',
+        label: 'Claude & GPT',
+        remainingPct: 0,
+        resetTimeIso: '2026-12-03T07:47:36Z',
+        resetInSeconds: 180000,
+        windowDurationSec: 604800,
+        expectedRemainingPct: 29.8,
+        paceDeltaPct: -29.8,
+        fiveHour: {
+          bucketId: '3p-5h',
+          window: '5h',
+          label: '5-Hour',
+          remainingPct: 100,
+          disabled: true,
+          description: '',
+          resetTimeIso: null,
+          resetInSeconds: null,
+          windowDurationSec: 18000,
+          expectedRemainingPct: null,
+          paceDeltaPct: null,
+        },
+        weekly: {
+          bucketId: '3p-weekly',
+          window: 'weekly',
+          label: 'Weekly',
+          remainingPct: 0,
+          disabled: false,
+          description: '',
+          resetTimeIso: '2026-12-03T07:47:36Z',
+          resetInSeconds: 180000,
+          windowDurationSec: 604800,
+          expectedRemainingPct: 29.8,
+          paceDeltaPct: -29.8,
+        },
+        buckets: [
+          {
+            bucketId: '3p-5h',
+            window: '5h',
+            label: '5-Hour',
+            remainingPct: 100,
+            disabled: true,
+            description: '',
+            resetTimeIso: null,
+            resetInSeconds: null,
+            windowDurationSec: 18000,
+            expectedRemainingPct: null,
+            paceDeltaPct: null,
+          },
+          {
+            bucketId: '3p-weekly',
+            window: 'weekly',
+            label: 'Weekly',
+            remainingPct: 0,
+            disabled: false,
+            description: '',
+            resetTimeIso: '2026-12-03T07:47:36Z',
+            resetInSeconds: 180000,
+            windowDurationSec: 604800,
+            expectedRemainingPct: 29.8,
+            paceDeltaPct: -29.8,
+          },
+        ],
+        models: ['Claude Opus 5.5'],
       },
     ],
     planCredits: {
@@ -181,9 +305,16 @@ describe('UI copy polish & session modal filtering', () => {
 
     const overviewHtml = renderOverview(snap);
     assert.ok(overviewHtml.includes('Under pace'));
+    assert.ok(overviewHtml.includes('5-Hour Limit'));
+    assert.ok(overviewHtml.includes('Weekly Limit'));
+    assert.ok(overviewHtml.includes('Paused (weekly limit reached)'));
+    assert.ok(overviewHtml.includes('5h 92% · Wk 50%'));
     assert.equal(overviewHtml.includes('pace +78.9%'), false);
     assert.equal(overviewHtml.includes('(coordinator)'), false);
     assert.equal(overviewHtml.includes('research (research)'), false);
+
+    const headline = formatQuotaHeadline(snap.quotaPools);
+    assert.equal(headline.text, '5h 92% · Wk 50%');
 
     const stepsHtml = renderSteps(snap, st);
     assert.ok(stepsHtml.includes('Low Cache'));

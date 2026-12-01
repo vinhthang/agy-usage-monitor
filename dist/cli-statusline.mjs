@@ -47,16 +47,31 @@ function formatCliStatusLine(payload) {
     parts.push(`${colorForContextPct(rounded)}ctx ${rounded}%${ANSI_RESET}`);
   }
   if (payload.quota && typeof payload.quota === "object") {
-    let minFrac = null;
-    for (const q of Object.values(payload.quota)) {
-      if (q && !q.disabled && typeof q.remaining_fraction === "number" && Number.isFinite(q.remaining_fraction)) {
-        const f = Math.max(0, Math.min(1, q.remaining_fraction));
-        if (minFrac === null || f < minFrac) minFrac = f;
+    let min5hPct = null;
+    let minWkPct = null;
+    let minOtherPct = null;
+    for (const [key, q] of Object.entries(payload.quota)) {
+      if (!q || q.disabled || typeof q.remaining_fraction !== "number" || !Number.isFinite(q.remaining_fraction)) {
+        continue;
+      }
+      const pct = Math.round(Math.max(0, Math.min(1, q.remaining_fraction)) * 100);
+      const kl = key.toLowerCase();
+      if (kl.includes("weekly") || typeof q.reset_in_seconds === "number" && q.reset_in_seconds > 18e3) {
+        if (minWkPct === null || pct < minWkPct) minWkPct = pct;
+      } else if (kl.includes("5h") || typeof q.reset_in_seconds === "number" && q.reset_in_seconds <= 18e3) {
+        if (min5hPct === null || pct < min5hPct) min5hPct = pct;
+      } else if (minOtherPct === null || pct < minOtherPct) {
+        minOtherPct = pct;
       }
     }
-    if (minFrac !== null) {
-      const pct = Math.round(minFrac * 100);
-      parts.push(`${colorForRemainingPct(pct)}quota ${pct}%${ANSI_RESET}`);
+    if (min5hPct !== null) {
+      parts.push(`${colorForRemainingPct(min5hPct)}5h ${min5hPct}%${ANSI_RESET}`);
+    }
+    if (minWkPct !== null) {
+      parts.push(`${colorForRemainingPct(minWkPct)}wk ${minWkPct}%${ANSI_RESET}`);
+    }
+    if (min5hPct === null && minWkPct === null && minOtherPct !== null) {
+      parts.push(`${colorForRemainingPct(minOtherPct)}quota ${minOtherPct}%${ANSI_RESET}`);
     }
   }
   const subs = Array.isArray(payload.subagents) ? payload.subagents : [];

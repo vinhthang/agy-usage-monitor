@@ -1,15 +1,35 @@
-import type { DashboardSnapshot } from '../core/types.ts';
+import type { DashboardSnapshot, QuotaPoolSummary } from '../core/types.ts';
 
 export const APP_RESOURCE_URI = 'ui://agy-usage-monitor/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
-export function getToolDefinitions() {
+export function formatDynamicMonitorTitle(quotaPools: QuotaPoolSummary[] = []): string {
+  const primary =
+    quotaPools.find((q) => q.poolId === 'gemini-4') ||
+    quotaPools.find((q) => q.fiveHour || q.weekly) ||
+    quotaPools[0];
+  if (!primary) return 'Usage Monitor';
+
+  const parts: string[] = [];
+  if (primary.fiveHour && !primary.fiveHour.disabled) {
+    parts.push(`5h ${Math.round(primary.fiveHour.remainingPct)}%`);
+  }
+  if (primary.weekly && !primary.weekly.disabled) {
+    parts.push(`Wk ${Math.round(primary.weekly.remainingPct)}%`);
+  }
+  if (parts.length === 0 && primary.buckets.length === 0) {
+    parts.push(`${Math.round(primary.remainingPct)}%`);
+  }
+  return parts.length > 0 ? `Usage Monitor · ${parts.join(' · ')}` : 'Usage Monitor';
+}
+
+export function getToolDefinitions(dynamicTitle = 'Usage Monitor') {
   return [
     {
       name: 'open_usage_monitor',
-      title: 'Usage Monitor',
+      title: dynamicTitle,
       description:
-        'Open the read-only Antigravity Usage & Speed Monitor UI (live TPS, TTFT, context breakdown, quota pacing, subagent steps, analytics, and safety monitor).',
+        'Open the read-only Antigravity Usage & Speed Monitor UI (live TPS, TTFT, context breakdown, 5h + weekly quota pacing, subagent steps, analytics, and safety monitor).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -34,8 +54,8 @@ export function getToolDefinitions() {
         },
         'com.google.antigravity/ui': {
           entrypoints: [
-            { type: 'aux_pane', title: 'Usage Monitor' },
-            { type: 'global', title: 'Usage Monitor' },
+            { type: 'aux_pane', title: dynamicTitle },
+            { type: 'global', title: dynamicTitle },
           ],
         },
       },
@@ -77,7 +97,14 @@ export function formatToolSummaryText(snapshot: DashboardSnapshot): string {
   const s = snapshot.activeSession;
   const quotaStr =
     snapshot.quotaPools.length > 0
-      ? snapshot.quotaPools.map((q) => `${q.label}: ${q.remainingPct}%`).join(', ')
+      ? snapshot.quotaPools
+          .map((q) => {
+            const winParts: string[] = [];
+            if (q.fiveHour) winParts.push(q.fiveHour.disabled ? '5h paused' : `5h ${q.fiveHour.remainingPct}%`);
+            if (q.weekly) winParts.push(`Wk ${q.weekly.remainingPct}%`);
+            return `${q.label}: ${winParts.length ? winParts.join(' / ') : `${q.remainingPct}%`}`;
+          })
+          .join(', ')
       : 'Unavailable';
   if (!s) {
     return `AGY Usage Monitor ready. LS=${snapshot.lsConnected ? 'connected' : 'offline'}, Quotas=[${quotaStr}]`;
