@@ -19,13 +19,10 @@ function classifyPool(
   resetInSeconds: number | null
 ): { poolId: string; label: string } {
   const id = `${modelId} ${label}`.toLowerCase();
-  if (id.includes('orchestrator') && (resetInSeconds === null || resetInSeconds <= FIVE_HOURS_SEC)) {
-    return { poolId: 'gemini-4', label: 'Gemini 4' };
-  }
-  if (id.includes('argon')) {
-    return { poolId: 'gemini-4-argon', label: 'Gemini 4 Argon' };
-  }
   if (id.includes('gemini') || id.includes('orchestrator')) {
+    if (resetInSeconds !== null && resetInSeconds > FIVE_HOURS_SEC) {
+      return { poolId: 'gemini-4-weekly', label: 'Gemini 4 (Weekly)' };
+    }
     return { poolId: 'gemini-4', label: 'Gemini 4' };
   }
   if (id.includes('claude') || id.includes('gpt') || id.includes('opus') || id.includes('sonnet')) {
@@ -82,19 +79,6 @@ export function buildQuotaPools(
         existing.resetTimeIso = resetTimeIso;
       }
     }
-  }
-
-  const argon = buckets.get('gemini-4-argon');
-  const gemini = buckets.get('gemini-4');
-  if (
-    argon &&
-    gemini &&
-    Math.abs(argon.remainingPct - gemini.remainingPct) <= 0.01 &&
-    argon.resetTimeIso === gemini.resetTimeIso &&
-    (argon.resetInSeconds === null || argon.resetInSeconds <= FIVE_HOURS_SEC)
-  ) {
-    for (const m of argon.models) gemini.models.add(m);
-    buckets.delete('gemini-4-argon');
   }
 
   const out: QuotaPoolSummary[] = [];

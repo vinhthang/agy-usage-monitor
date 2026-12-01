@@ -30,6 +30,10 @@ describe('pricing & model identity', () => {
     const opus = resolveModelIdentity('MODEL_PLACEHOLDER_M402', dynMap);
     assert.equal(opus.modelId, 'claude-opus-5-5-high');
     assert.equal(opus.family, 'claude');
+
+    const hydrogenTiered = resolveModelIdentity('gemini-4-hydrogen-tiered-high');
+    assert.equal(hydrogenTiered.label, 'Gemini 4 Hydrogen (High)');
+    assert.equal(hydrogenTiered.family, 'gemini');
   });
 
   it('returns null cost for unknown models rather than faking $0.00', () => {

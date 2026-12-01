@@ -313,7 +313,6 @@ var MODEL_PRICING_TABLE = {
   "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 12, family: "gemini", label: "Gemini 4 Neon" },
   "gemini-4-carbon": { input: 1.5, cacheRead: 0.15, output: 10, family: "gemini", label: "Gemini 4 Carbon" },
   "gemini-4-hydrogen": { input: 0.3, cacheRead: 0.03, output: 2.5, family: "gemini", label: "Gemini 4 Hydrogen" },
-  "gemini-4-argon": { input: 0.15, cacheRead: 0.015, output: 0.6, family: "gemini", label: "Gemini 4 Argon" },
   "gemini-pro-orchestrator": { input: 2, cacheRead: 0.2, output: 12, family: "gemini", label: "Orchestrator" },
   "claude-opus-5-5": { input: 15, cacheRead: 1.5, output: 75, family: "claude", label: "Claude Opus 5.5" },
   "claude-sonnet-5-5": { input: 3, cacheRead: 0.3, output: 15, family: "claude", label: "Claude Sonnet 5.5" },
@@ -353,6 +352,13 @@ function classifyModelId(rawOrId, customLabel) {
     family
   };
 }
+function extractEffortSuffix(normalized) {
+  if (/(?:^|[-_])xhigh$/.test(normalized)) return " (XHigh)";
+  if (/(?:^|[-_])high$/.test(normalized)) return " (High)";
+  if (/(?:^|[-_])medium$/.test(normalized)) return " (Medium)";
+  if (/(?:^|[-_])low$/.test(normalized)) return " (Low)";
+  return "";
+}
 function resolveModelIdentity(rawModel, dynamicMap) {
   const raw = String(rawModel || "").trim();
   if (!raw) {
@@ -370,7 +376,7 @@ function resolveModelIdentity(rawModel, dynamicMap) {
       return {
         rawModel: raw,
         modelId: normalized,
-        label: rate.label,
+        label: `${rate.label}${extractEffortSuffix(normalized)}`,
         family: rate.family
       };
     }
@@ -413,13 +419,10 @@ var FIVE_HOURS_SEC = 5 * 3600;
 var SEVEN_DAYS_SEC = 7 * 24 * 3600;
 function classifyPool(modelId, label, resetInSeconds) {
   const id = `${modelId} ${label}`.toLowerCase();
-  if (id.includes("orchestrator") && (resetInSeconds === null || resetInSeconds <= FIVE_HOURS_SEC)) {
-    return { poolId: "gemini-4", label: "Gemini 4" };
-  }
-  if (id.includes("argon")) {
-    return { poolId: "gemini-4-argon", label: "Gemini 4 Argon" };
-  }
   if (id.includes("gemini") || id.includes("orchestrator")) {
+    if (resetInSeconds !== null && resetInSeconds > FIVE_HOURS_SEC) {
+      return { poolId: "gemini-4-weekly", label: "Gemini 4 (Weekly)" };
+    }
     return { poolId: "gemini-4", label: "Gemini 4" };
   }
   if (id.includes("claude") || id.includes("gpt") || id.includes("opus") || id.includes("sonnet")) {
@@ -466,12 +469,6 @@ function buildQuotaPools(configs = [], nowMs = Date.now()) {
         existing.resetTimeIso = resetTimeIso;
       }
     }
-  }
-  const argon = buckets.get("gemini-4-argon");
-  const gemini = buckets.get("gemini-4");
-  if (argon && gemini && Math.abs(argon.remainingPct - gemini.remainingPct) <= 0.01 && argon.resetTimeIso === gemini.resetTimeIso && (argon.resetInSeconds === null || argon.resetInSeconds <= FIVE_HOURS_SEC)) {
-    for (const m of argon.models) gemini.models.add(m);
-    buckets.delete("gemini-4-argon");
   }
   const out = [];
   for (const b of buckets.values()) {
