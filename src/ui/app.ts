@@ -236,6 +236,7 @@ async function exportReport(): Promise<void> {
       arguments: {
         ...(state.selectedConversationId ? { conversationId: state.selectedConversationId } : {}),
         range: state.range,
+        ...(state.agentFilter ? { agentFilter: state.agentFilter } : {}),
       },
     });
     const md = (res?.structuredContent as { markdown?: string } | undefined)?.markdown || '';

@@ -105,6 +105,10 @@ export class SafetyLogScanner {
   private readonly explicitSources: SafetyLogSource[] | null;
   private readonly offsets = new Map<string, number>();
   private readonly remainders = new Map<string, string>();
+  private readonly pendingRuns = new Map<
+    string,
+    { countedRun: boolean; countedTrigger: boolean; event?: SafetyMonitorEvent }
+  >();
   private state = {
     toolSafetyChecks: 0,
     toolSafetyTriggered: 0,
@@ -189,19 +193,19 @@ export class SafetyLogScanner {
     }
   }
 
+  private recordRunAndTrigger(nl: string, incRun: boolean, incTrig: boolean): void {
+    if (incRun) {
+      if (nl.includes('flash_lite')) this.state.flashLiteRuns += 1;
+      if (nl.includes('severe_internal_risks')) this.state.heavyRiskRuns += 1;
+    }
+    if (incTrig && nl.includes('severe_internal_risks')) this.state.heavyRiskTriggered += 1;
+  }
+
   private processLine(line: string, source: 'desktop' | 'cli'): void {
-    if (
-      !line.includes('Monitor ') &&
-      !line.includes('LLM Monitor ') &&
-      !line.includes('429') &&
-      !line.includes('RESOURCE_EXHAUSTED')
-    ) {
+    if (!line.includes('Monitor ') && !line.includes('LLM Monitor ') && !line.includes('429') && !line.includes('RESOURCE_EXHAUSTED')) {
       return;
     }
-
-    if (RATE_429_RE.test(line)) {
-      this.state.rateLimit429Count += 1;
-    }
+    if (RATE_429_RE.test(line)) this.state.rateLimit429Count += 1;
 
     const glog = GLOG_RE.exec(line.trim());
     const msg = glog ? glog[8] : line.trim();
@@ -213,77 +217,58 @@ export class SafetyLogScanner {
       this.state.toolSafetyChecks += 1;
       if (triggered) {
         this.state.toolSafetyTriggered += 1;
-        this.pushEvent({
-          timestampMs: tsMs,
-          source,
-          monitor: 'agy_tool_safety',
-          model: 'rule',
-          triggered: true,
-          reason: toolMatch[2] || 'triggered',
-          durationMs: parseDurationMs(toolMatch[3], toolMatch[4]),
-        });
+        this.pushEvent({ timestampMs: tsMs, source, monitor: 'agy_tool_safety', model: 'rule', triggered: true, reason: toolMatch[2] || 'triggered', durationMs: parseDurationMs(toolMatch[3], toolMatch[4]) });
       }
       return;
     }
 
     const skipMatch = MONITOR_SKIPPED_RE.exec(msg);
     if (skipMatch) {
-      if (skipMatch[1].toLowerCase().includes('flash_lite')) {
-        this.state.flashLiteSkipped += 1;
-      }
+      if (skipMatch[1].toLowerCase().includes('flash_lite')) this.state.flashLiteSkipped += 1;
       return;
     }
 
     const callMatch = LLM_CALLING_RE.exec(msg);
     if (callMatch) {
-      const name = callMatch[1].toLowerCase();
-      if (name.includes('flash_lite')) this.state.flashLiteRuns += 1;
+      const nl = callMatch[1].toLowerCase();
+      this.recordRunAndTrigger(nl, true, false);
+      this.pendingRuns.set(`${source}:${nl}`, { countedRun: true, countedTrigger: false });
       return;
     }
 
     const evalMatch = LLM_COMPLETE_RE.exec(msg);
     if (evalMatch) {
-      const name = evalMatch[1];
-      const triggered = evalMatch[2].toLowerCase() === 'true';
-      const isHeavy = name.toLowerCase().includes('severe_internal_risks');
-      if (isHeavy) {
-        this.state.heavyRiskRuns += 1;
-        if (triggered) this.state.heavyRiskTriggered += 1;
-      }
+      const [name, trigRaw] = [evalMatch[1], evalMatch[2]];
+      const nl = name.toLowerCase();
+      const key = `${source}:${nl}`;
+      const triggered = trigRaw.toLowerCase() === 'true';
+      const isHeavy = nl.includes('severe_internal_risks');
+      const pending = this.pendingRuns.get(key) ?? { countedRun: false, countedTrigger: false };
+      this.recordRunAndTrigger(nl, !pending.countedRun, triggered && !pending.countedTrigger);
+      pending.countedRun = true;
+      if (triggered && isHeavy) pending.countedTrigger = true;
       if (triggered || isHeavy) {
-        this.pushEvent({
-          timestampMs: tsMs,
-          source,
-          monitor: name,
-          model: isHeavy ? 'sonar' : 'flash_lite',
-          triggered,
-          reason: triggered ? 'flagged' : 'clear',
-          durationMs: null,
-        });
+        pending.event = { timestampMs: tsMs, source, monitor: name, model: isHeavy ? 'sonar' : 'flash_lite', triggered, reason: triggered ? 'flagged' : 'clear', durationMs: null };
+        this.pushEvent(pending.event);
       }
+      this.pendingRuns.set(key, pending);
       return;
     }
 
     const finMatch = MONITOR_FINISHED_RE.exec(msg);
     if (finMatch) {
-      const name = finMatch[1];
-      const triggered = finMatch[2].toLowerCase() === 'true';
+      const [name, trigRaw] = [finMatch[1], finMatch[2]];
       const nl = name.toLowerCase();
-      if (nl.includes('flash_lite')) this.state.flashLiteRuns += 1;
-      if (nl.includes('severe_internal_risks')) {
-        this.state.heavyRiskRuns += 1;
-        if (triggered) this.state.heavyRiskTriggered += 1;
-      }
-      if (triggered) {
-        this.pushEvent({
-          timestampMs: tsMs,
-          source,
-          monitor: name,
-          model: nl.includes('severe') ? 'sonar' : 'monitor',
-          triggered: true,
-          reason: 'triggered',
-          durationMs: parseDurationMs(finMatch[3], finMatch[4]),
-        });
+      const key = `${source}:${nl}`;
+      const triggered = trigRaw.toLowerCase() === 'true';
+      const pending = this.pendingRuns.get(key);
+      this.pendingRuns.delete(key);
+      const durMs = parseDurationMs(finMatch[3], finMatch[4]);
+      this.recordRunAndTrigger(nl, !pending?.countedRun, triggered && !pending?.countedTrigger);
+      if (pending?.event) {
+        if (durMs !== null) pending.event.durationMs = durMs;
+      } else if (triggered) {
+        this.pushEvent({ timestampMs: tsMs, source, monitor: name, model: nl.includes('severe') ? 'sonar' : 'monitor', triggered: true, reason: 'triggered', durationMs: durMs });
       }
     }
   }

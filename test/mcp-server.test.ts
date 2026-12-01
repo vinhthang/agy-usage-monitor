@@ -68,6 +68,7 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
           totalOutputTokens: 250,
           totalThinkingTokens: 50,
           totalCostUsd: 0.01,
+          totalCacheSavedUsd: 0.005,
           avgTps: 90,
           avgTtftMs: 1200,
           latestContextTokens: 5000,

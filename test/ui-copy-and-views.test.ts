@@ -29,6 +29,7 @@ function makeSnapshot(): DashboardSnapshot {
     totalOutputTokens: 1500,
     totalThinkingTokens: 400,
     totalCostUsd: 0.045,
+    totalCacheSavedUsd: 0.08,
     avgTps: 94.2,
     avgTtftMs: 1240,
     latestContextTokens: 60000,

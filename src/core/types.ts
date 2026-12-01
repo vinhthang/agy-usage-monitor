@@ -117,6 +117,7 @@ export interface SessionSummaryRecord {
   totalOutputTokens: number;
   totalThinkingTokens: number;
   totalCostUsd: number | null;
+  totalCacheSavedUsd: number | null;
   avgTps: number | null;
   avgTtftMs: number | null;
   latestContextTokens: number;

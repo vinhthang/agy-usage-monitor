@@ -6,6 +6,8 @@ import {
   buildDynamicModelMap,
 } from '../src/core/pricing.ts';
 import { extractTrajectoryStepMetrics, summarizeSessionSteps } from '../src/core/step-metrics.ts';
+import { buildAnalyticsSummary, exportSessionMarkdown } from '../src/core/analytics.ts';
+import type { DashboardSnapshot, SessionSummaryRecord } from '../src/core/types.ts';
 
 describe('pricing & model identity', () => {
   it('resolves placeholder aliases via live clientModelConfigs map first', () => {
@@ -34,6 +36,12 @@ describe('pricing & model identity', () => {
     const hydrogenTiered = resolveModelIdentity('gemini-4-hydrogen-tiered-high');
     assert.equal(hydrogenTiered.label, 'Gemini 4 Hydrogen (High)');
     assert.equal(hydrogenTiered.family, 'gemini');
+
+    const flash38 = resolveModelIdentity('gemini-3.8-flash-high');
+    assert.equal(flash38.label, 'Gemini 3.8 Flash (High)');
+    assert.equal(flash38.family, 'gemini');
+
+    assert.ok(estimateStepCostUsd('gemini-flash-worker-agy', 10_000, 90_000, 1_000) !== null);
   });
 
   it('returns null cost for unknown models rather than faking $0.00', () => {
@@ -153,5 +161,98 @@ describe('trajectory step metrics & anomaly detection', () => {
     assert.equal(summary.latestContextTokens, 50_000);
     assert.ok(summary.avgTps !== null);
     assert.ok(summary.avgTtftMs !== null);
+    const expectedCacheSaved = rows.reduce((acc, r) => acc + (r.cost?.cacheSavedUsd ?? 0), 0);
+    assert.equal(summary.totalCacheSavedUsd, expectedCacheSaved);
+  });
+
+  it('aggregates exact cacheSavingsUsd and exports countdown window in markdown', () => {
+    const nowMs = 1_700_000_000_000;
+    const session: SessionSummaryRecord = {
+      conversationId: 'c1',
+      title: 'Cache Test',
+      status: 'IDLE',
+      workspace: 'repo',
+      stepCount: 2,
+      lastModifiedMs: nowMs - 1000,
+      lastUserInputMs: nowMs - 1000,
+      subagentCount: 0,
+      childIds: [],
+      agentName: '',
+      parentConversationId: '',
+      nestingDepth: 0,
+      totalUncachedInputTokens: 1000,
+      totalCacheReadTokens: 900_000,
+      totalOutputTokens: 100,
+      totalThinkingTokens: 0,
+      totalCostUsd: 0.2,
+      totalCacheSavedUsd: 1.62,
+      avgTps: 100,
+      avgTtftMs: 500,
+      latestContextTokens: 901_000,
+      latestCacheHitPct: 99.8,
+      primaryModelId: 'gemini-4-neon-high',
+      primaryModelLabel: 'Gemini 4 Neon (High)',
+    };
+    const allById = new Map([[session.conversationId, session]]);
+    const analytics = buildAnalyticsSummary([session], allById, '7d', nowMs);
+    assert.equal(analytics.cacheSavingsUsd, 1.62);
+
+    const snap: DashboardSnapshot = {
+      generatedAtMs: nowMs,
+      lsConnected: true,
+      lsError: null,
+      sqliteConnected: true,
+      selectedConversationId: 'c1',
+      activeSession: session,
+      agents: [],
+      steps: [],
+      totalStepsCount: 0,
+      sessions: [session],
+      quotaPools: [
+        {
+          poolId: 'gemini-4',
+          label: 'Gemini 4',
+          remainingPct: 50.1,
+          resetTimeIso: null,
+          resetInSeconds: 1800,
+          windowDurationSec: 18000,
+          expectedRemainingPct: 10,
+          paceDeltaPct: 82.2,
+          fiveHour: {
+            bucketId: 'gemini-5h',
+            window: '5h',
+            label: '5-Hour',
+            remainingPct: 92,
+            disabled: false,
+            description: '',
+            resetTimeIso: null,
+            resetInSeconds: 1800,
+            windowDurationSec: 18000,
+            expectedRemainingPct: 10,
+            paceDeltaPct: 82,
+          },
+          weekly: null,
+          buckets: [],
+          models: [],
+        },
+      ],
+      planCredits: null,
+      analytics,
+      safety: {
+        sourcesScanned: 0,
+        toolSafetyChecks: 0,
+        toolSafetyTriggered: 0,
+        flashLiteRuns: 0,
+        flashLiteSkipped: 0,
+        heavyRiskRuns: 0,
+        heavyRiskTriggered: 0,
+        rateLimit429Count: 0,
+        recentEvents: [],
+        logPaths: [],
+      },
+    };
+    const md = exportSessionMarkdown(snap);
+    assert.ok(md.includes('30m 92%'));
+    assert.ok(md.includes('$1.62'));
   });
 });

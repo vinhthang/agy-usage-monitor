@@ -20,7 +20,15 @@ describe('safety-scanner cross-platform discovery & incremental parsing', () => 
 
       writeFileSync(desktopLog, 'line1\n', 'utf8');
       writeFileSync(cliReal, 'line2\n', 'utf8');
-      symlinkSync(cliReal, cliSymlink);
+      try {
+        symlinkSync(cliReal, cliSymlink);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          writeFileSync(cliSymlink, 'line2\n', 'utf8');
+        } else {
+          throw err;
+        }
+      }
 
       const sources = discoverSafetyLogPaths({
         platform: 'darwin',
@@ -75,6 +83,40 @@ describe('safety-scanner cross-platform discovery & incremental parsing', () => 
       const second = scanner.scan();
       assert.equal(second.toolSafetyChecks, 2);
       assert.equal(second.toolSafetyTriggered, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates Calling LLM + Evaluation complete + Monitor FINISHED into one run and merges duration', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-safety-dedup-'));
+    try {
+      const logPath = join(dir, 'language_server.log');
+      writeFileSync(
+        logPath,
+        [
+          'I1201 09:30:00.000000 1002 eval.go:100] LLM Monitor sir_flash_lite: Calling LLM (model: flash_lite)',
+          'I1201 09:30:00.030000 1002 eval.go:150] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: false',
+          'I1201 09:30:00.042000 1001 runner.go:961] Monitor sir_flash_lite FINISHED: triggered=false, duration=42ms',
+          'I1201 09:31:00.000000 1002 eval.go:100] LLM Monitor severe_internal_risks_agy: Calling LLM (model: sonar)',
+          'I1201 09:31:00.280000 1002 eval.go:150] LLM Monitor severe_internal_risks_agy: Evaluation complete. Triggered: true',
+          'I1201 09:31:00.310000 1001 runner.go:961] Monitor severe_internal_risks_agy FINISHED: triggered=true, duration=310ms',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const scanner = new SafetyLogScanner({
+        sources: [{ path: logPath, source: 'desktop' }],
+      });
+      const res = scanner.scan();
+      assert.equal(res.flashLiteRuns, 1);
+      assert.equal(res.heavyRiskRuns, 1);
+      assert.equal(res.heavyRiskTriggered, 1);
+      assert.equal(res.recentEvents.length, 1);
+      assert.equal(res.recentEvents[0].monitor, 'severe_internal_risks_agy');
+      assert.equal(res.recentEvents[0].triggered, true);
+      assert.equal(res.recentEvents[0].durationMs, 310);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

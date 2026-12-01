@@ -169,16 +169,24 @@ export class UsageAggregator {
       this.ledger.saveCache();
 
       allSteps.sort((a, b) => a.createdAtMs - b.createdAtMs || a.stepIndex - b.stepIndex);
-      if (allSteps.length > 0) {
-        activeSession = {
-          ...selectedRoot,
-          ...summarizeSessionSteps(allSteps),
-        };
-      }
     }
 
     const agentFilter = String(query.agentFilter || '').trim();
     const filteredSteps = agentFilter ? allSteps.filter((s) => s.agentId === agentFilter) : allSteps;
+    if (selectedRoot) {
+      const summarySteps = agentFilter ? filteredSteps : allSteps;
+      if (summarySteps.length > 0) {
+        activeSession = {
+          ...selectedRoot,
+          ...summarizeSessionSteps(summarySteps),
+        };
+      } else if (allSteps.length > 0) {
+        activeSession = {
+          ...selectedRoot,
+          ...summarizeSessionSteps([]),
+        };
+      }
+    }
     const totalStepsCount = filteredSteps.length;
     const cappedSteps =
       filteredSteps.length > MAX_SNAPSHOT_STEPS

@@ -146,6 +146,7 @@ export interface SessionStepSummary {
   totalOutputTokens: number;
   totalThinkingTokens: number;
   totalCostUsd: number | null;
+  totalCacheSavedUsd: number | null;
   avgTps: number | null;
   avgTtftMs: number | null;
   latestContextTokens: number;
@@ -160,6 +161,7 @@ export function summarizeSessionSteps(rows: StepMetricsRow[]): SessionStepSummar
   let totalOutputTokens = 0;
   let totalThinkingTokens = 0;
   let totalCostUsd = 0;
+  let totalCacheSavedUsd = 0;
   let hasCost = false;
 
   let weightedTokens = 0;
@@ -176,6 +178,7 @@ export function summarizeSessionSteps(rows: StepMetricsRow[]): SessionStepSummar
 
     if (r.cost) {
       totalCostUsd += r.cost.totalUsd;
+      totalCacheSavedUsd += r.cost.cacheSavedUsd;
       hasCost = true;
     }
     if (!r.anomalies.includes('compaction') && r.genDurationMs && r.genDurationMs >= 50 && r.outputTokens > 0) {
@@ -211,6 +214,7 @@ export function summarizeSessionSteps(rows: StepMetricsRow[]): SessionStepSummar
     totalOutputTokens,
     totalThinkingTokens,
     totalCostUsd: hasCost ? totalCostUsd : null,
+    totalCacheSavedUsd: hasCost ? totalCacheSavedUsd : null,
     avgTps: weightedGenSec > 0 ? weightedTokens / weightedGenSec : null,
     avgTtftMs: ttftCount > 0 ? ttftSum / ttftCount : null,
     latestContextTokens: latest ? latest.contextTokens : 0,

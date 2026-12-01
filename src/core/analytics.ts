@@ -1,3 +1,4 @@
+import { fmtDurationSec } from '../ui/format.ts';
 import type {
   AnalyticsSummary,
   DailySeriesPoint,
@@ -70,6 +71,7 @@ export function buildAnalyticsSummary(
   let totalCacheReadTokens = 0;
   let totalOutputTokens = 0;
   let totalCostUsd = 0;
+  let cacheSavingsUsd = 0;
   let sessionCount = 0;
 
   const dailyMap = new Map<string, DailySeriesPoint>();
@@ -87,11 +89,13 @@ export function buildAnalyticsSummary(
     let sessCached = 0;
     let sessOut = 0;
     let sessCost = 0;
+    let sessSaved = 0;
     for (const m of members) {
       sessUncached += m.totalUncachedInputTokens;
       sessCached += m.totalCacheReadTokens;
       sessOut += m.totalOutputTokens;
       sessCost += m.totalCostUsd ?? 0;
+      sessSaved += m.totalCacheSavedUsd ?? 0;
     }
     const sessTok = sessUncached + sessCached + sessOut;
 
@@ -106,6 +110,7 @@ export function buildAnalyticsSummary(
     totalOutputTokens += sessOut;
     totalTokens += sessTok;
     totalCostUsd += sessCost;
+    cacheSavingsUsd += sessSaved;
 
     if (root.lastModifiedMs > 0) {
       addDailyPoint(dailyMap, toDateKey(root.lastModifiedMs), sessUncached, sessCached, sessOut, sessCost);
@@ -155,7 +160,6 @@ export function buildAnalyticsSummary(
 
   const totalCtx = totalUncachedInputTokens + totalCacheReadTokens;
   const overallCacheHitPct = totalCtx > 0 ? (totalCacheReadTokens / totalCtx) * 100 : 0;
-  const cacheSavingsUsd = totalCacheReadTokens > 0 && totalCostUsd > 0 ? totalCostUsd * 0.45 : 0;
 
   return {
     range,
@@ -195,7 +199,9 @@ export function exportSessionMarkdown(snapshot: DashboardSnapshot): string {
     lines.push(
       `- Latest Context: ${s.latestContextTokens} (${s.latestCacheHitPct !== null ? `${s.latestCacheHitPct.toFixed(1)}% cached` : 'N/A'})`
     );
-    lines.push(`- Estimated Cost: ${s.totalCostUsd !== null ? `$${s.totalCostUsd.toFixed(4)}` : 'Unknown pricing'}`);
+    const savedSuffix =
+      s.totalCacheSavedUsd && s.totalCacheSavedUsd > 0 ? ` (saved $${s.totalCacheSavedUsd.toFixed(2)} via cache)` : '';
+    lines.push(`- Estimated Cost: ${s.totalCostUsd !== null ? `$${s.totalCostUsd.toFixed(4)}` : 'Unknown pricing'}${savedSuffix}`);
     lines.push('');
   }
 
@@ -204,7 +210,12 @@ export function exportSessionMarkdown(snapshot: DashboardSnapshot): string {
     for (const q of snapshot.quotaPools) {
       const parts: string[] = [];
       if (q.fiveHour) {
-        parts.push(q.fiveHour.disabled ? '5h paused (weekly exhausted)' : `5h ${q.fiveHour.remainingPct}%`);
+        if (q.fiveHour.disabled) {
+          parts.push('5h paused (weekly exhausted)');
+        } else {
+          const winLbl = q.fiveHour.resetInSeconds !== null ? fmtDurationSec(q.fiveHour.resetInSeconds) : '5h';
+          parts.push(`${winLbl} ${q.fiveHour.remainingPct}%`);
+        }
       }
       if (q.weekly) {
         parts.push(`Weekly ${q.weekly.remainingPct}%`);

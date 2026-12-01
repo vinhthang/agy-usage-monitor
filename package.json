@@ -4,11 +4,17 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "author": "vinhthang",
+  "homepage": "https://github.com/vinhthang/agy-usage-monitor",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vinhthang/agy-usage-monitor.git"
+  },
   "description": "Read-only Antigravity usage, speed, context, quota pacing, subagent, and safety monitor MCP App plugin.",
   "scripts": {
     "build": "node scripts/build.mjs",
     "verify:dist": "node scripts/build.mjs --check",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

@@ -2,6 +2,43 @@
 import { homedir as homedir4 } from "node:os";
 import { join as join4 } from "node:path";
 
+// src/ui/format.ts
+function fmtDurationSec(sec) {
+  if (sec === null || sec === void 0 || !Number.isFinite(sec)) return "\u2014";
+  const s = Math.max(0, Math.round(sec));
+  if (s > 0 && s < 60) return "1m";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor(s % 86400 / 3600);
+  const m = Math.floor(s % 3600 / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+function formatQuotaHeadline(pools, preferredModelId) {
+  const lower = String(preferredModelId || "").toLowerCase();
+  const wantsClaude = lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("gpt");
+  const target = (wantsClaude ? pools.find((p) => p.poolId === "claude-gpt") : pools.find((p) => p.poolId === "gemini-4")) || pools.find((p) => p.fiveHour || p.weekly) || pools[0];
+  if (!target) {
+    return { text: "", poolLabel: "LS offline", fiveHourLabel: "5h", fiveHourPct: null, weeklyPct: null };
+  }
+  const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
+  const fiveHourLabel = target.fiveHour && !target.fiveHour.disabled && target.fiveHour.resetInSeconds !== null ? fmtDurationSec(target.fiveHour.resetInSeconds) : "5h";
+  const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
+  const parts = [];
+  if (fiveHourPct !== null) parts.push(`${fiveHourLabel} ${fiveHourPct}%`);
+  if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
+  if (parts.length === 0 && target.buckets.length === 0) {
+    parts.push(`${Math.round(target.remainingPct)}%`);
+  }
+  return {
+    text: parts.join(" \xB7 "),
+    poolLabel: target.label,
+    fiveHourLabel,
+    fiveHourPct,
+    weeklyPct
+  };
+}
+
 // src/core/analytics.ts
 function normalizeRange(raw) {
   if (raw === "1d" || raw === "7d" || raw === "14d" || raw === "30d" || raw === "all") {
@@ -49,6 +86,7 @@ function buildAnalyticsSummary(roots, allById, range, nowMs) {
   let totalCacheReadTokens = 0;
   let totalOutputTokens = 0;
   let totalCostUsd = 0;
+  let cacheSavingsUsd = 0;
   let sessionCount = 0;
   const dailyMap = /* @__PURE__ */ new Map();
   const heatmapMap = /* @__PURE__ */ new Map();
@@ -64,11 +102,13 @@ function buildAnalyticsSummary(roots, allById, range, nowMs) {
     let sessCached = 0;
     let sessOut = 0;
     let sessCost = 0;
+    let sessSaved = 0;
     for (const m of members) {
       sessUncached += m.totalUncachedInputTokens;
       sessCached += m.totalCacheReadTokens;
       sessOut += m.totalOutputTokens;
       sessCost += m.totalCostUsd ?? 0;
+      sessSaved += m.totalCacheSavedUsd ?? 0;
     }
     const sessTok = sessUncached + sessCached + sessOut;
     if (root.lastModifiedMs >= heatmapCutoff && sessTok > 0) {
@@ -81,6 +121,7 @@ function buildAnalyticsSummary(roots, allById, range, nowMs) {
     totalOutputTokens += sessOut;
     totalTokens += sessTok;
     totalCostUsd += sessCost;
+    cacheSavingsUsd += sessSaved;
     if (root.lastModifiedMs > 0) {
       addDailyPoint(dailyMap, toDateKey(root.lastModifiedMs), sessUncached, sessCached, sessOut, sessCost);
     }
@@ -125,7 +166,6 @@ function buildAnalyticsSummary(roots, allById, range, nowMs) {
   }
   const totalCtx = totalUncachedInputTokens + totalCacheReadTokens;
   const overallCacheHitPct = totalCtx > 0 ? totalCacheReadTokens / totalCtx * 100 : 0;
-  const cacheSavingsUsd = totalCacheReadTokens > 0 && totalCostUsd > 0 ? totalCostUsd * 0.45 : 0;
   return {
     range,
     totalTokens,
@@ -162,7 +202,8 @@ function exportSessionMarkdown(snapshot) {
     lines.push(
       `- Latest Context: ${s.latestContextTokens} (${s.latestCacheHitPct !== null ? `${s.latestCacheHitPct.toFixed(1)}% cached` : "N/A"})`
     );
-    lines.push(`- Estimated Cost: ${s.totalCostUsd !== null ? `$${s.totalCostUsd.toFixed(4)}` : "Unknown pricing"}`);
+    const savedSuffix = s.totalCacheSavedUsd && s.totalCacheSavedUsd > 0 ? ` (saved $${s.totalCacheSavedUsd.toFixed(2)} via cache)` : "";
+    lines.push(`- Estimated Cost: ${s.totalCostUsd !== null ? `$${s.totalCostUsd.toFixed(4)}` : "Unknown pricing"}${savedSuffix}`);
     lines.push("");
   }
   if (snapshot.quotaPools.length > 0) {
@@ -170,7 +211,12 @@ function exportSessionMarkdown(snapshot) {
     for (const q of snapshot.quotaPools) {
       const parts = [];
       if (q.fiveHour) {
-        parts.push(q.fiveHour.disabled ? "5h paused (weekly exhausted)" : `5h ${q.fiveHour.remainingPct}%`);
+        if (q.fiveHour.disabled) {
+          parts.push("5h paused (weekly exhausted)");
+        } else {
+          const winLbl = q.fiveHour.resetInSeconds !== null ? fmtDurationSec(q.fiveHour.resetInSeconds) : "5h";
+          parts.push(`${winLbl} ${q.fiveHour.remainingPct}%`);
+        }
       }
       if (q.weekly) {
         parts.push(`Weekly ${q.weekly.remainingPct}%`);
@@ -325,6 +371,8 @@ var MODEL_PRICING_TABLE = {
   "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 12, family: "gemini", label: "Gemini 4 Neon" },
   "gemini-4-carbon": { input: 1.5, cacheRead: 0.15, output: 10, family: "gemini", label: "Gemini 4 Carbon" },
   "gemini-4-hydrogen": { input: 0.3, cacheRead: 0.03, output: 2.5, family: "gemini", label: "Gemini 4 Hydrogen" },
+  "gemini-3.8-flash": { input: 0.3, cacheRead: 0.03, output: 2.5, family: "gemini", label: "Gemini 3.8 Flash" },
+  "gemini-flash-worker": { input: 0.15, cacheRead: 0.015, output: 0.6, family: "gemini", label: "Gemini Flash Worker" },
   "gemini-pro-orchestrator": { input: 2, cacheRead: 0.2, output: 12, family: "gemini", label: "Orchestrator" },
   "claude-opus-5-5": { input: 15, cacheRead: 1.5, output: 75, family: "claude", label: "Claude Opus 5.5" },
   "claude-sonnet-5-5": { input: 3, cacheRead: 0.3, output: 15, family: "claude", label: "Claude Sonnet 5.5" },
@@ -675,6 +723,7 @@ var SafetyLogScanner = class {
   explicitSources;
   offsets = /* @__PURE__ */ new Map();
   remainders = /* @__PURE__ */ new Map();
+  pendingRuns = /* @__PURE__ */ new Map();
   state = {
     toolSafetyChecks: 0,
     toolSafetyTriggered: 0,
@@ -748,13 +797,18 @@ var SafetyLogScanner = class {
       this.state.recentEvents.length = MAX_RECENT_EVENTS;
     }
   }
+  recordRunAndTrigger(nl, incRun, incTrig) {
+    if (incRun) {
+      if (nl.includes("flash_lite")) this.state.flashLiteRuns += 1;
+      if (nl.includes("severe_internal_risks")) this.state.heavyRiskRuns += 1;
+    }
+    if (incTrig && nl.includes("severe_internal_risks")) this.state.heavyRiskTriggered += 1;
+  }
   processLine(line, source) {
     if (!line.includes("Monitor ") && !line.includes("LLM Monitor ") && !line.includes("429") && !line.includes("RESOURCE_EXHAUSTED")) {
       return;
     }
-    if (RATE_429_RE.test(line)) {
-      this.state.rateLimit429Count += 1;
-    }
+    if (RATE_429_RE.test(line)) this.state.rateLimit429Count += 1;
     const glog = GLOG_RE.exec(line.trim());
     const msg = glog ? glog[8] : line.trim();
     const tsMs = glog ? parseGlogTimestampMs(glog[2], glog[3], glog[4], glog[5], glog[6]) : Date.now();
@@ -764,73 +818,54 @@ var SafetyLogScanner = class {
       this.state.toolSafetyChecks += 1;
       if (triggered) {
         this.state.toolSafetyTriggered += 1;
-        this.pushEvent({
-          timestampMs: tsMs,
-          source,
-          monitor: "agy_tool_safety",
-          model: "rule",
-          triggered: true,
-          reason: toolMatch[2] || "triggered",
-          durationMs: parseDurationMs(toolMatch[3], toolMatch[4])
-        });
+        this.pushEvent({ timestampMs: tsMs, source, monitor: "agy_tool_safety", model: "rule", triggered: true, reason: toolMatch[2] || "triggered", durationMs: parseDurationMs(toolMatch[3], toolMatch[4]) });
       }
       return;
     }
     const skipMatch = MONITOR_SKIPPED_RE.exec(msg);
     if (skipMatch) {
-      if (skipMatch[1].toLowerCase().includes("flash_lite")) {
-        this.state.flashLiteSkipped += 1;
-      }
+      if (skipMatch[1].toLowerCase().includes("flash_lite")) this.state.flashLiteSkipped += 1;
       return;
     }
     const callMatch = LLM_CALLING_RE.exec(msg);
     if (callMatch) {
-      const name = callMatch[1].toLowerCase();
-      if (name.includes("flash_lite")) this.state.flashLiteRuns += 1;
+      const nl = callMatch[1].toLowerCase();
+      this.recordRunAndTrigger(nl, true, false);
+      this.pendingRuns.set(`${source}:${nl}`, { countedRun: true, countedTrigger: false });
       return;
     }
     const evalMatch = LLM_COMPLETE_RE.exec(msg);
     if (evalMatch) {
-      const name = evalMatch[1];
-      const triggered = evalMatch[2].toLowerCase() === "true";
-      const isHeavy = name.toLowerCase().includes("severe_internal_risks");
-      if (isHeavy) {
-        this.state.heavyRiskRuns += 1;
-        if (triggered) this.state.heavyRiskTriggered += 1;
-      }
+      const [name, trigRaw] = [evalMatch[1], evalMatch[2]];
+      const nl = name.toLowerCase();
+      const key = `${source}:${nl}`;
+      const triggered = trigRaw.toLowerCase() === "true";
+      const isHeavy = nl.includes("severe_internal_risks");
+      const pending = this.pendingRuns.get(key) ?? { countedRun: false, countedTrigger: false };
+      this.recordRunAndTrigger(nl, !pending.countedRun, triggered && !pending.countedTrigger);
+      pending.countedRun = true;
+      if (triggered && isHeavy) pending.countedTrigger = true;
       if (triggered || isHeavy) {
-        this.pushEvent({
-          timestampMs: tsMs,
-          source,
-          monitor: name,
-          model: isHeavy ? "sonar" : "flash_lite",
-          triggered,
-          reason: triggered ? "flagged" : "clear",
-          durationMs: null
-        });
+        pending.event = { timestampMs: tsMs, source, monitor: name, model: isHeavy ? "sonar" : "flash_lite", triggered, reason: triggered ? "flagged" : "clear", durationMs: null };
+        this.pushEvent(pending.event);
       }
+      this.pendingRuns.set(key, pending);
       return;
     }
     const finMatch = MONITOR_FINISHED_RE.exec(msg);
     if (finMatch) {
-      const name = finMatch[1];
-      const triggered = finMatch[2].toLowerCase() === "true";
+      const [name, trigRaw] = [finMatch[1], finMatch[2]];
       const nl = name.toLowerCase();
-      if (nl.includes("flash_lite")) this.state.flashLiteRuns += 1;
-      if (nl.includes("severe_internal_risks")) {
-        this.state.heavyRiskRuns += 1;
-        if (triggered) this.state.heavyRiskTriggered += 1;
-      }
-      if (triggered) {
-        this.pushEvent({
-          timestampMs: tsMs,
-          source,
-          monitor: name,
-          model: nl.includes("severe") ? "sonar" : "monitor",
-          triggered: true,
-          reason: "triggered",
-          durationMs: parseDurationMs(finMatch[3], finMatch[4])
-        });
+      const key = `${source}:${nl}`;
+      const triggered = trigRaw.toLowerCase() === "true";
+      const pending = this.pendingRuns.get(key);
+      this.pendingRuns.delete(key);
+      const durMs = parseDurationMs(finMatch[3], finMatch[4]);
+      this.recordRunAndTrigger(nl, !pending?.countedRun, triggered && !pending?.countedTrigger);
+      if (pending?.event) {
+        if (durMs !== null) pending.event.durationMs = durMs;
+      } else if (triggered) {
+        this.pushEvent({ timestampMs: tsMs, source, monitor: name, model: nl.includes("severe") ? "sonar" : "monitor", triggered: true, reason: "triggered", durationMs: durMs });
       }
     }
   }
@@ -999,6 +1034,7 @@ function summarizeSessionSteps(rows) {
   let totalOutputTokens = 0;
   let totalThinkingTokens = 0;
   let totalCostUsd = 0;
+  let totalCacheSavedUsd = 0;
   let hasCost = false;
   let weightedTokens = 0;
   let weightedGenSec = 0;
@@ -1012,6 +1048,7 @@ function summarizeSessionSteps(rows) {
     totalThinkingTokens += r.thinkingTokens;
     if (r.cost) {
       totalCostUsd += r.cost.totalUsd;
+      totalCacheSavedUsd += r.cost.cacheSavedUsd;
       hasCost = true;
     }
     if (!r.anomalies.includes("compaction") && r.genDurationMs && r.genDurationMs >= 50 && r.outputTokens > 0) {
@@ -1045,6 +1082,7 @@ function summarizeSessionSteps(rows) {
     totalOutputTokens,
     totalThinkingTokens,
     totalCostUsd: hasCost ? totalCostUsd : null,
+    totalCacheSavedUsd: hasCost ? totalCacheSavedUsd : null,
     avgTps: weightedGenSec > 0 ? weightedTokens / weightedGenSec : null,
     avgTtftMs: ttftCount > 0 ? ttftSum / ttftCount : null,
     latestContextTokens: latest ? latest.contextTokens : 0,
@@ -1090,13 +1128,13 @@ var SqliteTrajectoryLedger = class {
     try {
       if (existsSync4(this.cachePath)) {
         const parsed = JSON.parse(readFileSync3(this.cachePath, "utf8"));
-        if (parsed?.version === 1 && parsed.sessions && typeof parsed.sessions === "object") {
+        if (parsed?.version === 2 && parsed.sessions && typeof parsed.sessions === "object") {
           return parsed;
         }
       }
     } catch {
     }
-    return { version: 1, sessions: {} };
+    return { version: 2, sessions: {} };
   }
   saveCache() {
     try {
@@ -1204,6 +1242,7 @@ var SqliteTrajectoryLedger = class {
         totalOutputTokens: cached?.totalOutputTokens ?? 0,
         totalThinkingTokens: cached?.totalThinkingTokens ?? 0,
         totalCostUsd: cached?.totalCostUsd ?? null,
+        totalCacheSavedUsd: cached?.totalCacheSavedUsd ?? null,
         avgTps: cached?.avgTps ?? null,
         avgTtftMs: cached?.avgTtftMs ?? null,
         latestContextTokens: cached?.latestContextTokens ?? 0,
@@ -1346,15 +1385,23 @@ var UsageAggregator = class {
       }
       this.ledger.saveCache();
       allSteps.sort((a, b) => a.createdAtMs - b.createdAtMs || a.stepIndex - b.stepIndex);
-      if (allSteps.length > 0) {
-        activeSession = {
-          ...selectedRoot,
-          ...summarizeSessionSteps(allSteps)
-        };
-      }
     }
     const agentFilter = String(query.agentFilter || "").trim();
     const filteredSteps = agentFilter ? allSteps.filter((s) => s.agentId === agentFilter) : allSteps;
+    if (selectedRoot) {
+      const summarySteps = agentFilter ? filteredSteps : allSteps;
+      if (summarySteps.length > 0) {
+        activeSession = {
+          ...selectedRoot,
+          ...summarizeSessionSteps(summarySteps)
+        };
+      } else if (allSteps.length > 0) {
+        activeSession = {
+          ...selectedRoot,
+          ...summarizeSessionSteps([])
+        };
+      }
+    }
     const totalStepsCount = filteredSteps.length;
     const cappedSteps = filteredSteps.length > MAX_SNAPSHOT_STEPS ? filteredSteps.slice(filteredSteps.length - MAX_SNAPSHOT_STEPS) : filteredSteps;
     return {
@@ -1380,43 +1427,6 @@ var UsageAggregator = class {
 import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
 import { dirname as dirname2, join as join5 } from "node:path";
 import { fileURLToPath } from "node:url";
-
-// src/ui/format.ts
-function fmtDurationSec(sec) {
-  if (sec === null || sec === void 0 || !Number.isFinite(sec)) return "\u2014";
-  const s = Math.max(0, Math.round(sec));
-  if (s > 0 && s < 60) return "1m";
-  const d = Math.floor(s / 86400);
-  const h = Math.floor(s % 86400 / 3600);
-  const m = Math.floor(s % 3600 / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
-}
-function formatQuotaHeadline(pools, preferredModelId) {
-  const lower = String(preferredModelId || "").toLowerCase();
-  const wantsClaude = lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("gpt");
-  const target = (wantsClaude ? pools.find((p) => p.poolId === "claude-gpt") : pools.find((p) => p.poolId === "gemini-4")) || pools.find((p) => p.fiveHour || p.weekly) || pools[0];
-  if (!target) {
-    return { text: "", poolLabel: "LS offline", fiveHourLabel: "5h", fiveHourPct: null, weeklyPct: null };
-  }
-  const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
-  const fiveHourLabel = target.fiveHour && !target.fiveHour.disabled && target.fiveHour.resetInSeconds !== null ? fmtDurationSec(target.fiveHour.resetInSeconds) : "5h";
-  const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
-  const parts = [];
-  if (fiveHourPct !== null) parts.push(`${fiveHourLabel} ${fiveHourPct}%`);
-  if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
-  if (parts.length === 0 && target.buckets.length === 0) {
-    parts.push(`${Math.round(target.remainingPct)}%`);
-  }
-  return {
-    text: parts.join(" \xB7 "),
-    poolLabel: target.label,
-    fiveHourLabel,
-    fiveHourPct,
-    weeklyPct
-  };
-}
 
 // src/server/tool-defs.ts
 var APP_RESOURCE_URI = "ui://agy-usage-monitor/app.html";

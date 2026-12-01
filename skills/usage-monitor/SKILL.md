@@ -16,7 +16,7 @@ Call the `open_usage_monitor` MCP tool (all parameters optional):
 
 ## Opt-In `agy` CLI Statusline
 
-To display a compact live capsule (`state · model · ctx% · min-quota% · subagents · $cost`) in the `agy` terminal CLI without letting the plugin touch your settings automatically, run:
+To display a compact live capsule (`state · model · ctx% · <countdown> <5h%> · wk <wk%> · subagents · $cost`) in the `agy` terminal CLI without letting the plugin touch your settings automatically, run:
 
 ```bash
 node ~/.gemini/config/plugins/agy-usage-monitor/dist/cli-statusline.mjs --print-config

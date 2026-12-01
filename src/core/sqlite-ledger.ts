@@ -28,6 +28,7 @@ export interface CachedSessionMetrics {
   totalOutputTokens: number;
   totalThinkingTokens: number;
   totalCostUsd: number | null;
+  totalCacheSavedUsd: number | null;
   avgTps: number | null;
   avgTtftMs: number | null;
   latestContextTokens: number;
@@ -37,7 +38,7 @@ export interface CachedSessionMetrics {
 }
 
 interface LedgerCacheFile {
-  version: 1;
+  version: 2;
   sessions: Record<string, CachedSessionMetrics>;
 }
 
@@ -84,14 +85,14 @@ export class SqliteTrajectoryLedger {
     try {
       if (existsSync(this.cachePath)) {
         const parsed = JSON.parse(readFileSync(this.cachePath, 'utf8')) as LedgerCacheFile;
-        if (parsed?.version === 1 && parsed.sessions && typeof parsed.sessions === 'object') {
+        if (parsed?.version === 2 && parsed.sessions && typeof parsed.sessions === 'object') {
           return parsed;
         }
       }
     } catch {
       // Fall back to clean cache
     }
-    return { version: 1, sessions: {} };
+    return { version: 2, sessions: {} };
   }
 
   saveCache(): void {
@@ -216,6 +217,7 @@ export class SqliteTrajectoryLedger {
         totalOutputTokens: cached?.totalOutputTokens ?? 0,
         totalThinkingTokens: cached?.totalThinkingTokens ?? 0,
         totalCostUsd: cached?.totalCostUsd ?? null,
+        totalCacheSavedUsd: cached?.totalCacheSavedUsd ?? null,
         avgTps: cached?.avgTps ?? null,
         avgTtftMs: cached?.avgTtftMs ?? null,
         latestContextTokens: cached?.latestContextTokens ?? 0,

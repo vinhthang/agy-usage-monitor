@@ -191,7 +191,7 @@ export function renderAnalytics(snap: DashboardSnapshot, st: ViewState): string 
   return `
     <div class="chips">
       ${ranges.map((r) => `<button type="button" class="chip ${st.range === r.id ? 'active' : ''}" data-range="${r.id}">${esc(r.label)}</button>`).join('')}
-      <span class="muted" style="margin-left:auto">${fmtInt(a.sessionCount)} sessions · ${fmtTokens(a.totalTokens)} tokens · ${a.overallCacheHitPct.toFixed(1)}% cache hit · ${fmtUsd(a.totalCostUsd)} est.</span>
+      <span class="muted" style="margin-left:auto">${fmtInt(a.sessionCount)} sessions · ${fmtTokens(a.totalTokens)} tokens · ${a.overallCacheHitPct.toFixed(1)}% cache hit · ${fmtUsd(a.totalCostUsd)} est.${a.cacheSavingsUsd > 0 ? ` · saved ${fmtUsd(a.cacheSavingsUsd)}` : ''}</span>
     </div>
     <div class="split-2">
       <div class="card"><h3 class="section-title">Daily Token Volume</h3><div class="svg-box">${renderDailyBarChart(a.dailySeries)}</div></div>

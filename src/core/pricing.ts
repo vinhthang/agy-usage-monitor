@@ -15,6 +15,8 @@ export const MODEL_PRICING_TABLE: Record<string, ModelPricingRate> = {
   'gemini-4-neon': { input: 2.0, cacheRead: 0.2, output: 12.0, family: 'gemini', label: 'Gemini 4 Neon' },
   'gemini-4-carbon': { input: 1.5, cacheRead: 0.15, output: 10.0, family: 'gemini', label: 'Gemini 4 Carbon' },
   'gemini-4-hydrogen': { input: 0.3, cacheRead: 0.03, output: 2.5, family: 'gemini', label: 'Gemini 4 Hydrogen' },
+  'gemini-3.8-flash': { input: 0.3, cacheRead: 0.03, output: 2.5, family: 'gemini', label: 'Gemini 3.8 Flash' },
+  'gemini-flash-worker': { input: 0.15, cacheRead: 0.015, output: 0.6, family: 'gemini', label: 'Gemini Flash Worker' },
   'gemini-pro-orchestrator': { input: 2.0, cacheRead: 0.2, output: 12.0, family: 'gemini', label: 'Orchestrator' },
   'claude-opus-5-5': { input: 15.0, cacheRead: 1.5, output: 75.0, family: 'claude', label: 'Claude Opus 5.5' },
   'claude-sonnet-5-5': { input: 3.0, cacheRead: 0.3, output: 15.0, family: 'claude', label: 'Claude Sonnet 5.5' },
