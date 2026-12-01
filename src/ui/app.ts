@@ -74,20 +74,13 @@ function render(): void {
   ].join('');
 
   const body =
-    state.tab === 'overview'
-      ? renderOverview(snap)
-      : state.tab === 'steps'
-        ? renderSteps(snap, state)
-        : state.tab === 'analytics'
-          ? renderAnalytics(snap, state)
-          : renderSafety(snap);
+    state.tab === 'overview' ? renderOverview(snap)
+      : state.tab === 'steps' ? renderSteps(snap, state)
+      : state.tab === 'analytics' ? renderAnalytics(snap, state)
+      : renderSafety(snap);
 
   const modalHtml = state.modalOpen
-    ? renderSessionModal(snap, {
-        query: state.modalQuery,
-        cursorIndex: state.modalIndex,
-        selectedConversationId: state.selectedConversationId,
-      })
+    ? renderSessionModal(snap, { query: state.modalQuery, cursorIndex: state.modalIndex, selectedConversationId: state.selectedConversationId })
     : '';
 
   root.innerHTML = `
@@ -152,59 +145,47 @@ function selectSessionById(id: string): void {
 }
 
 function wireEvents(): void {
-  document.getElementById('btn-session-picker')?.addEventListener('click', () => openSessionModal());
-  document.getElementById('sel-agent')?.addEventListener('change', (e) => {
+  const byId = (id: string) => document.getElementById(id);
+  byId('btn-session-picker')?.addEventListener('click', openSessionModal);
+  byId('sel-agent')?.addEventListener('change', (e) => {
     state.agentFilter = (e.target as HTMLSelectElement).value;
     void pollSnapshot();
   });
-  document.getElementById('btn-live')?.addEventListener('click', () => {
-    state.livePoll = !state.livePoll;
-    render();
-  });
-  document.getElementById('btn-refresh')?.addEventListener('click', () => void pollSnapshot());
-  document.getElementById('btn-export')?.addEventListener('click', () => void exportReport());
+  byId('btn-live')?.addEventListener('click', () => { state.livePoll = !state.livePoll; render(); });
+  byId('btn-refresh')?.addEventListener('click', () => void pollSnapshot());
+  byId('btn-export')?.addEventListener('click', () => void exportReport());
 
   for (const btn of document.querySelectorAll<HTMLElement>('[data-tab]')) {
-    btn.addEventListener('click', () => {
-      state.tab = btn.dataset.tab as MonitorTab;
-      render();
-    });
+    btn.addEventListener('click', () => { state.tab = btn.dataset.tab as MonitorTab; render(); });
   }
   for (const btn of document.querySelectorAll<HTMLElement>('[data-range]')) {
-    btn.addEventListener('click', () => {
-      state.range = btn.dataset.range as HistoryRange;
-      void pollSnapshot();
-    });
+    btn.addEventListener('click', () => { state.range = btn.dataset.range as HistoryRange; void pollSnapshot(); });
   }
   for (const btn of document.querySelectorAll<HTMLElement>('[data-step-filter]')) {
-    btn.addEventListener('click', () => {
-      state.stepFilter = btn.dataset.stepFilter as UiState['stepFilter'];
-      render();
-    });
+    btn.addEventListener('click', () => { state.stepFilter = btn.dataset.stepFilter as UiState['stepFilter']; render(); });
   }
   for (const th of document.querySelectorAll<HTMLElement>('[data-sort]')) {
     th.addEventListener('click', () => {
       const k = th.dataset.sort as UiState['sortKey'];
-      if (state.sortKey === k) state.sortDesc = !state.sortDesc;
-      else { state.sortKey = k; state.sortDesc = true; }
+      state.sortDesc = state.sortKey === k ? !state.sortDesc : true;
+      state.sortKey = k;
       render();
     });
   }
-  const searchEl = document.getElementById('step-search') as HTMLInputElement | null;
+  const searchEl = byId('step-search') as HTMLInputElement | null;
   searchEl?.addEventListener('input', () => {
     state.stepSearch = searchEl.value;
     if (!state.snapshot) return;
     const { rowsHtml, shownCount, totalCount } = renderStepsTableBody(state.snapshot, state);
-    const tbody = document.getElementById('steps-tbody');
-    const countEl = document.getElementById('steps-count');
+    const tbody = byId('steps-tbody');
+    const countEl = byId('steps-count');
     if (tbody) tbody.innerHTML = rowsHtml;
     if (countEl) countEl.textContent = `${shownCount} of ${totalCount} steps`;
   });
-
-  document.getElementById('session-modal-backdrop')?.addEventListener('click', (e) => {
+  byId('session-modal-backdrop')?.addEventListener('click', (e) => {
     if ((e.target as HTMLElement)?.id === 'session-modal-backdrop') closeSessionModal();
   });
-  document.getElementById('session-modal-input')?.addEventListener('input', (e) => {
+  byId('session-modal-input')?.addEventListener('input', (e) => {
     state.modalQuery = (e.target as HTMLInputElement).value;
     state.modalIndex = 0;
     render();
