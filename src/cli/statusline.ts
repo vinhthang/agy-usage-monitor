@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fmtDurationSec } from '../ui/format.ts';
+import { buildAuditReport, formatAuditReportText } from './audit.ts';
 
 export interface CliStatusLinePayload {
   model?: { id?: string; display_name?: string; effort?: string } | null;
@@ -23,8 +24,11 @@ export interface CliStatusLinePayload {
   agent_state?: string;
   subagents?: Array<{ name?: string; role?: string; status?: string }>;
   cost?: { total_usd?: number; subagent_usd?: number };
+  cache_ttl_remaining_sec?: number;
   terminal_width?: number;
 }
+
+export type StatusLinePreset = 'compact' | 'balanced' | 'full';
 
 const ANSI_RESET = '\x1b[0m';
 const ANSI_DIM = '\x1b[38;2;148;163;184m';
@@ -49,9 +53,17 @@ function colorForContextPct(pct: number): string {
   return ANSI_CYAN;
 }
 
+function detectQuotaFamily(raw: string): 'gemini' | 'claude-gpt' | 'unknown' {
+  const s = raw.toLowerCase();
+  if (s.includes('claude') || s.includes('opus') || s.includes('sonnet') || s.includes('gpt') || s.includes('3p') || s.startsWith('o1') || s.startsWith('o3')) {
+    return 'claude-gpt';
+  }
+  if (s.includes('gemini') || s.includes('orchestrator')) return 'gemini';
+  return 'unknown';
+}
+
 export function getStatusLineConfigSnippet(scriptPath?: string) {
-  const resolved =
-    scriptPath || join(dirname(fileURLToPath(import.meta.url)), 'cli-statusline.mjs');
+  const resolved = scriptPath || join(dirname(fileURLToPath(import.meta.url)), 'cli-statusline.mjs');
   return {
     statusLine: {
       type: 'command',
@@ -63,7 +75,37 @@ export function getStatusLineConfigSnippet(scriptPath?: string) {
   };
 }
 
-export function formatCliStatusLine(payload: CliStatusLinePayload): string {
+function pickQuotaBuckets(
+  entries: Array<[string, NonNullable<CliStatusLinePayload['quota']>[string]]>
+): { min5hPct: number | null; min5hResetSec: number | null; minWkPct: number | null; minOtherPct: number | null } {
+  let min5hPct: number | null = null;
+  let min5hResetSec: number | null = null;
+  let minWkPct: number | null = null;
+  let minOtherPct: number | null = null;
+
+  for (const [key, q] of entries) {
+    if (!q || q.disabled || typeof q.remaining_fraction !== 'number' || !Number.isFinite(q.remaining_fraction)) continue;
+    const pct = Math.round(Math.max(0, Math.min(1, q.remaining_fraction)) * 100);
+    const kl = key.toLowerCase();
+    if (kl.includes('weekly') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds > 18_000)) {
+      if (minWkPct === null || pct < minWkPct) minWkPct = pct;
+    } else if (kl.includes('5h') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds <= 18_000)) {
+      if (min5hPct === null || pct < min5hPct) {
+        min5hPct = pct;
+        min5hResetSec = typeof q.reset_in_seconds === 'number' && Number.isFinite(q.reset_in_seconds) ? q.reset_in_seconds : null;
+      }
+    } else if (minOtherPct === null || pct < minOtherPct) {
+      minOtherPct = pct;
+    }
+  }
+  return { min5hPct, min5hResetSec, minWkPct, minOtherPct };
+}
+
+export function formatCliStatusLine(
+  payload: CliStatusLinePayload,
+  options: { preset?: StatusLinePreset } = {}
+): string {
+  const preset: StatusLinePreset = options.preset || 'balanced';
   const parts: string[] = [];
 
   const state = String(payload.agent_state || 'idle').trim();
@@ -71,9 +113,7 @@ export function formatCliStatusLine(payload: CliStatusLinePayload): string {
   parts.push(`${stateColor}● ${state}${ANSI_RESET}`);
 
   const modelName = payload.model?.display_name || payload.model?.id;
-  if (modelName) {
-    parts.push(`${ANSI_CYAN}${modelName}${ANSI_RESET}`);
-  }
+  if (modelName) parts.push(`${ANSI_CYAN}${modelName}${ANSI_RESET}`);
 
   const ctxPct = payload.context_window?.used_percentage;
   if (typeof ctxPct === 'number' && Number.isFinite(ctxPct)) {
@@ -81,44 +121,40 @@ export function formatCliStatusLine(payload: CliStatusLinePayload): string {
     parts.push(`${colorForContextPct(rounded)}ctx ${rounded}%${ANSI_RESET}`);
   }
 
+  if (preset !== 'compact' && typeof payload.cache_ttl_remaining_sec === 'number' && Number.isFinite(payload.cache_ttl_remaining_sec)) {
+    const sec = Math.max(0, Math.round(payload.cache_ttl_remaining_sec));
+    const ttlColor = sec === 0 ? ANSI_RED : sec <= 25 ? ANSI_AMBER : ANSI_GREEN;
+    parts.push(`${ttlColor}ttl ${fmtDurationSec(sec)}${ANSI_RESET}`);
+  }
+
   if (payload.quota && typeof payload.quota === 'object') {
-    let min5hPct: number | null = null;
-    let min5hResetSec: number | null = null;
-    let minWkPct: number | null = null;
-    let minOtherPct: number | null = null;
-    for (const [key, q] of Object.entries(payload.quota)) {
-      if (!q || q.disabled || typeof q.remaining_fraction !== 'number' || !Number.isFinite(q.remaining_fraction)) {
-        continue;
-      }
-      const pct = Math.round(Math.max(0, Math.min(1, q.remaining_fraction)) * 100);
-      const kl = key.toLowerCase();
-      if (kl.includes('weekly') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds > 18_000)) {
-        if (minWkPct === null || pct < minWkPct) minWkPct = pct;
-      } else if (kl.includes('5h') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds <= 18_000)) {
-        if (min5hPct === null || pct < min5hPct) {
-          min5hPct = pct;
-          min5hResetSec = typeof q.reset_in_seconds === 'number' && Number.isFinite(q.reset_in_seconds)
-            ? q.reset_in_seconds
-            : null;
-        }
-      } else if (minOtherPct === null || pct < minOtherPct) {
-        minOtherPct = pct;
-      }
-    }
+    const allEntries = Object.entries(payload.quota).filter(([, q]) => Boolean(q));
+    const activeFam = detectQuotaFamily(`${payload.model?.id || ''} ${payload.model?.display_name || ''}`);
+    const matched = activeFam === 'unknown' ? [] : allEntries.filter(([k]) => detectQuotaFamily(k) === activeFam);
+    const primaryEntries = matched.length > 0 ? matched : allEntries;
+    const { min5hPct, min5hResetSec, minWkPct, minOtherPct } = pickQuotaBuckets(primaryEntries);
+
     if (min5hPct !== null) {
       const lbl = min5hResetSec !== null ? fmtDurationSec(min5hResetSec) : '5h';
       parts.push(`${colorForRemainingPct(min5hPct)}${lbl} ${min5hPct}%${ANSI_RESET}`);
     }
-    if (minWkPct !== null) {
-      parts.push(`${colorForRemainingPct(minWkPct)}wk ${minWkPct}%${ANSI_RESET}`);
-    }
+    if (minWkPct !== null) parts.push(`${colorForRemainingPct(minWkPct)}wk ${minWkPct}%${ANSI_RESET}`);
     if (min5hPct === null && minWkPct === null && minOtherPct !== null) {
       parts.push(`${colorForRemainingPct(minOtherPct)}quota ${minOtherPct}%${ANSI_RESET}`);
+    }
+
+    if (preset === 'full' && matched.length > 0) {
+      const otherEntries = allEntries.filter(([k]) => detectQuotaFamily(k) !== activeFam);
+      const other = pickQuotaBuckets(otherEntries);
+      const tightOther = [other.min5hPct, other.minWkPct, other.minOtherPct].filter((v): v is number => v !== null);
+      if (tightOther.length > 0) {
+        parts.push(`${ANSI_DIM}alt ${Math.min(...tightOther)}%${ANSI_RESET}`);
+      }
     }
   }
 
   const subs = Array.isArray(payload.subagents) ? payload.subagents : [];
-  if (subs.length > 0) {
+  if (preset !== 'compact' && subs.length > 0) {
     const running = subs.filter((s) => s?.status === 'running').length;
     parts.push(`${ANSI_DIM}agents ${running}/${subs.length}${ANSI_RESET}`);
   }
@@ -144,9 +180,22 @@ export function formatCliStatusLine(payload: CliStatusLinePayload): string {
   return out;
 }
 
+function readPresetFlag(argv: string[]): StatusLinePreset {
+  const idx = argv.indexOf('--preset');
+  const val = idx >= 0 ? argv[idx + 1] : '';
+  if (val === 'compact' || val === 'balanced' || val === 'full') return val;
+  return 'balanced';
+}
+
 async function runCli(): Promise<void> {
+  const asJson = process.argv.includes('--json');
   if (process.argv.includes('--print-config')) {
     process.stdout.write(`${JSON.stringify(getStatusLineConfigSnippet(), null, 2)}\n`);
+    return;
+  }
+  if (process.argv.includes('--audit')) {
+    const report = buildAuditReport();
+    process.stdout.write(asJson ? `${JSON.stringify(report, null, 2)}\n` : `${formatAuditReportText(report)}\n`);
     return;
   }
 
@@ -163,7 +212,12 @@ async function runCli(): Promise<void> {
       parsed = {};
     }
   }
-  process.stdout.write(`${formatCliStatusLine(parsed)}\n`);
+  const text = formatCliStatusLine(parsed, { preset: readPresetFlag(process.argv) });
+  if (asJson) {
+    process.stdout.write(`${JSON.stringify({ text, plain: stripAnsi(text) })}\n`);
+  } else {
+    process.stdout.write(`${text}\n`);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -82,6 +82,21 @@ export function getToolDefinitions(dynamicTitle = 'Usage Monitor') {
       },
       _meta: { ui: { visibility: ['app'] } },
     },
+    {
+      name: 'app_export_handoff',
+      title: 'Export Session Handoff',
+      description: 'App-only endpoint generating a zero-LLM session handoff brief for fresh chats.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          conversationId: CONVERSATION_ID_SCHEMA,
+          range: { type: 'string', enum: ['1d', '7d', '14d', '30d', 'all'] },
+          agentFilter: { type: 'string' },
+        },
+        additionalProperties: false,
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
   ];
 }
 

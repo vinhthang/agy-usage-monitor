@@ -31,6 +31,11 @@ export interface McpServerDeps {
     range?: HistoryRange;
     agentFilter?: string;
   }) => Promise<string>;
+  exportHandoff?: (query: {
+    conversationId?: string;
+    range?: HistoryRange;
+    agentFilter?: string;
+  }) => Promise<string>;
 }
 
 function defaultAppHtmlPath(): string {
@@ -185,6 +190,16 @@ export class McpStdioServer {
 
         if (name === 'app_export_markdown') {
           const markdown = await this.deps.exportMarkdown({
+            conversationId: args.conversationId,
+            range: args.range,
+            agentFilter: args.agentFilter,
+          });
+          return ok({ content: [{ type: 'text', text: markdown }], structuredContent: { markdown } });
+        }
+
+        if (name === 'app_export_handoff') {
+          const fn = this.deps.exportHandoff ?? this.deps.exportMarkdown;
+          const markdown = await fn({
             conversationId: args.conversationId,
             range: args.range,
             agentFilter: args.agentFilter,

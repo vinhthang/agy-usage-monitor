@@ -1,0 +1,21 @@
+# AGY Usage Monitor
+
+Read-only Antigravity telemetry plugin and MCP App (`ui://agy-usage-monitor/app.html`).
+Never patches `app.asar`, opens localhost HTTP ports, injects Electron CDP scripts, or mutates host settings.
+
+## MCP Tools
+- `open_usage_monitor`: Model-visible (`["model", "app"]`). Opens the dashboard in `aux_pane` or `global`. Optional args: `{ conversationId, range, tab }`.
+- `app_get_snapshot`: App-only (`["app"]`). Returns live `DashboardSnapshot` including `quotaPools` (with rolling `burnRatePctPerHour` / `exhaustsInSeconds` runway and offline stale cache fallback), `contextInsights` (5-bucket Context X-Ray, Cache TTL countdown, `/compact` break-even advice), multi-model/per-day `analytics`, and `safety`.
+- `app_export_markdown`: App-only (`["app"]`). Returns a sanitized Markdown telemetry report.
+- `app_export_handoff`: App-only (`["app"]`). Returns a concise zero-LLM session handoff brief (goals, touched files, active subagents, cache/context headroom).
+
+## CLI (`dist/cli-statusline.mjs`)
+- Reads `agy` statusLine JSON on `stdin` and routes quota display to the active model family (`gemini` vs `claude-gpt`).
+- `--preset compact|balanced|full`: Controls density (optional `ttl` and dimmed `alt` pool).
+- `--json`: Outputs `{ text, plain }` JSON (or JSON audit report with `--audit`).
+- `--audit`: Runs an offline 10-second burn audit across local Antigravity SQLite/transcripts (P50/P90 first-edit context, uncached overhead USD, top models/sessions).
+- `--print-config`: Prints opt-in `"statusLine"` JSON for `~/.gemini/antigravity-cli/settings.json`.
+
+## Configuration
+- Optional custom pricing JSON (supports `above200k` long-context tier): `~/.gemini/antigravity/plugin_data/agy-usage-monitor/pricing.json` or `AGY_USAGE_MONITOR_PRICING_FILE`.
+- Local read-only data caches stored exclusively under `plugin_data/agy-usage-monitor/` (`ledger-cache.json`, `quota-cache.json`).

@@ -12,9 +12,10 @@ Clean-room, MIT-licensed, strictly **read-only** telemetry monitor and MCP App (
 
 - **Native MCP App (`postMessage`, zero open ports)**: Renders inside Antigravity's Right Auxiliary Pane (`aux_pane`), Left Sidebar (`global`), and **Antigravity Remote Web** directly over MCP App RPC — zero localhost HTTP/CORS servers and zero `--remote-debugging-port` Electron CDP injection.
 - **Live Topbar & Sidebar Quota Capsule**: Dynamically updates the tool and entrypoint title via `notifications/tools/list_changed` (e.g., `Usage Monitor · 4h 15m 92% · Wk 50%`), replacing static `5h` labels with a live rolling reset countdown alongside the weekly limit.
-- **Dual-Window Quota Pacing (`RetrieveUserQuotaSummary`)**: Tracks both the rolling **5-Hour Limit** and **Weekly Limit** across **Gemini 4** (`Neon`, `Carbon`, `Hydrogen`, `Orchestrator`) and **Claude & GPT** pools, complete with linear **even-pace target ticks**, paused-when-weekly-exhausted detection, and proto3 zero-fraction handling.
+- **Dual-Window Quota Pacing, Burn Runway & Offline Cache (`RetrieveUserQuotaSummary`)**: Tracks both the rolling **5-Hour Limit** and **Weekly Limit** across **Gemini 4** (`Neon`, `Carbon`, `Hydrogen`, `Orchestrator`) and **Claude & GPT** pools, complete with linear **even-pace target ticks**, rolling **burn-rate runway (`Depletes ~...`)**, paused-when-weekly-exhausted detection, proto3 zero-fraction handling, and stale offline cache fallback (`quota-cache.json`) when the Language Server is unreachable.
+- **Context X-Ray, Cache TTL Countdown & `/compact` Advisor**: Breaks active context into 5 composition buckets (`System, Rules & Tools`, `Tool & File Outputs`, `Assistant & Thinking`, `Subagents & Swarm`, `User Prompts`) with **`200k` long-context tier** & **Auto-Compact** watermark ticks, live per-model **KV-Cache TTL countdown** (`90s` Carbon, `120s` Opus, `180s` Neon/Hydrogen), deterministic **`/compact` break-even turn calculator**, and 1-click **Copy Handoff** (`app_export_handoff`).
 - **Instant Session Switcher (`Ctrl+K` / `⌘K`)**: Fuzzy-search across recent root conversations and auto-follow the latest running session without leaving the dashboard.
-- **Near-Zero Prompt Footprint**: Registers a single model-visible tool (`open_usage_monitor`), while polling (`app_get_snapshot`) and Markdown export (`app_export_markdown`) use `visibility: ["app"]` so they stay hidden from LLM context.
+- **Near-Zero Prompt Footprint**: Registers a single model-visible tool (`open_usage_monitor`), while polling (`app_get_snapshot`) and Markdown/Handoff exports (`app_export_markdown`, `app_export_handoff`) use `visibility: ["app"]` so they stay hidden from LLM context.
 
 ---
 
@@ -22,11 +23,11 @@ Clean-room, MIT-licensed, strictly **read-only** telemetry monitor and MCP App (
 
 | Surface | Source Read | Read-Only Guarantee |
 |---|---|---|
-| **Session & Subagent Index** | `~/.gemini/antigravity/conversation_summaries.db` | Opened via `node:sqlite` with `{ open: true, readOnly: true }` + `PRAGMA query_only = ON` |
+| **Session & Subagent Index** | `~/.gemini/antigravity/conversation_summaries.db` | Opened via `node:sqlite` with `{ open: true, readOnly: true }` + `PRAGMA query_only = ON` (plus `?mode=ro&immutable=1` fallback for WAL-less read-only dirs) |
 | **Live Quotas & Trajectories** | `hub_*.json` + Loopback Connect RPC (`GetUserStatus`, `RetrieveUserQuotaSummary`, `GetCascadeTrajectory`) | Strictly pinned to `127.0.0.1` / `localhost` / `::1`; refuses non-loopback addresses |
 | **Fallback Transcript Metrics** | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` | Read-only JSONL parser; safely ignores incomplete trailing appends |
 | **Safety Monitor & 429 Tailer** | Desktop `language_server.log` (`~/Library/Logs/Antigravity/` on macOS, `~/.config/Antigravity/logs/` on Linux, `%APPDATA%` on Windows) & `~/.gemini/antigravity/log/cli-*.log` | Incremental byte-offset reader that handles rotation/truncation and deduplicates multi-line LLM safety evaluations |
-| **Host Binaries & Settings** | *None* | Never touches launchers, shortcuts, `.desktop` entries, `argv.json`, `config.json`, or `settings.json`; never reads or forwards OAuth tokens externally. Reads optional user `pricing.json` override and writes only `ledger-cache.json` (`plugin_data`) |
+| **Host Binaries & Settings** | *None* | Never touches launchers, shortcuts, `.desktop` entries, `argv.json`, `config.json`, or `settings.json`; never reads or forwards OAuth tokens externally. Reads optional user `pricing.json` override and writes only `ledger-cache.json` / `quota-cache.json` (`plugin_data`) |
 
 ---
 
@@ -37,9 +38,9 @@ Clean-room, MIT-licensed, strictly **read-only** telemetry monitor and MCP App (
    - **Model Quota Pools**: Per-window progress bars (`5-Hour Limit` + `Weekly Limit`) with linear pace badges (`Under pace`, `On pace`, `Burning fast`) and vertical target ticks.
    - **Context Cache & Session Agents**: Visual Cached-vs-Uncached input bar plus Main + Subagent/Swarm roster filterable from the topbar.
 2. **Steps**
-   - Searchable, sortable per-turn telemetry (`Context`, `Cache Hit`, `Output (Think)`, `TTFT`, `Speed`, `Est. Cost`) with anomaly chips (`Flagged`, `Low Cache`, `Slow TTFT`, `Context Spike`, `Compacted`).
+   - Searchable, sortable per-turn telemetry (`Context`, `Cache Hit`, `Output (Think)`, `TTFT`, `Speed`, `Est. Cost`) with anomaly chips (`Flagged`, `Low Cache`, `TTL Expired`, `Model Switch`, `Post-Compact`, `Slow TTFT`, `Context Spike`, `Compacted`).
 3. **Analytics**
-   - `24h / 7d / 14d / 30d / All Time` rollups showing exact API-equivalent spend, real KV-cache USD savings (`saved $...`), an SVG daily token chart, a 90-day activity heatmap, and Top Models / Top Workspaces tables.
+   - `24h / 7d / 14d / 30d / All Time` rollups attributing multi-model turns (`byModel`) and calendar days (`byDate`) accurately, showing exact API-equivalent spend (with `>200k` long-context tiered pricing), real KV-cache USD savings (`saved $...`), an SVG daily token chart, a 90-day activity heatmap, and Top Models / Top Workspaces tables.
 4. **Safety**
    - Health cards for `Language Server`, `Session Database`, `Tool Safety Gate` (`agy_tool_safety`), `Flash-Lite Pre-check` (`sir_flash_lite`), `Deep Risk Review` (`severe_internal_risks_agy`), and `Rate Limits (429)` plus the recent event log.
 
@@ -73,6 +74,12 @@ To inspect your live statusline capsule (`● working · Gemini 4 Neon (High) ·
 
 ```bash
 node ~/.gemini/config/plugins/agy-usage-monitor/dist/cli-statusline.mjs --print-config
+```
+
+Active-family routing prioritizes the active model's quota pool (`--preset compact|balanced|full`, `--json`). You can also run a 10-second offline burn audit across local session history (P50/P90 first-edit context, uncached overhead, top models/sessions):
+
+```bash
+node ~/.gemini/config/plugins/agy-usage-monitor/dist/cli-statusline.mjs --audit
 ```
 
 Merge the printed `"statusLine"` object into `~/.gemini/antigravity-cli/settings.json` (or manage it via `/statusline` inside `agy`).

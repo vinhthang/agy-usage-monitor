@@ -1,5 +1,6 @@
 import type { AnomalyFlag, DashboardSnapshot, HistoryRange, QuotaWindowBucket, StepMetricsRow } from '../core/types.ts';
 import { renderDailyBarChart, renderHeatmap90d } from './charts.ts';
+import { renderContextXRayAndAdvisor } from './context-view.ts';
 import {
   esc,
   fmtDurationSec,
@@ -11,6 +12,7 @@ import {
   formatPaceBadge,
   formatQuotaHeadline,
   formatSafetyMonitorName,
+  formatSafetyOutcomeBadge,
 } from './format.ts';
 
 export interface ViewState {
@@ -81,7 +83,21 @@ export function renderOverview(snap: DashboardSnapshot): string {
           const rows = q.buckets.length
             ? q.buckets.map(renderQuotaBucketRow).join('')
             : `<div class="quota-subrow"><span>${q.remainingPct}% remaining · resets in ${esc(fmtDurationSec(q.resetInSeconds))}</span></div>`;
-          return `<div class="quota-group"><div class="quota-head"><strong>${esc(q.label)}</strong></div>${rows}</div>`;
+          const extras: string[] = [];
+          if (q.staleAgeSeconds !== null && q.staleAgeSeconds !== undefined) {
+            extras.push(`<span class="badge warn">Stale · ${esc(fmtDurationSec(q.staleAgeSeconds))} ago</span>`);
+          }
+          const activeReset = (q.fiveHour && !q.fiveHour.disabled ? q.fiveHour.resetInSeconds : null) ?? q.resetInSeconds;
+          if (
+            q.exhaustsInSeconds !== null &&
+            q.exhaustsInSeconds !== undefined &&
+            q.remainingPct > 0 &&
+            (activeReset === null || q.exhaustsInSeconds <= activeReset)
+          ) {
+            extras.push(`<span class="badge warn">Depletes ~${esc(fmtDurationSec(q.exhaustsInSeconds))}</span>`);
+          }
+          const extraHtml = extras.length ? `<div style="display:flex;gap:4px">${extras.join('')}</div>` : '';
+          return `<div class="quota-group"><div class="quota-head"><strong>${esc(q.label)}</strong>${extraHtml}</div>${rows}</div>`;
         })
         .join('')
     : '<div class="empty">No active Language Server quota data.</div>';
@@ -108,7 +124,7 @@ export function renderOverview(snap: DashboardSnapshot): string {
       <div class="card"><div class="metric-label">Est. API Cost</div><div class="metric-val">${fmtUsd(s?.totalCostUsd)}</div><div class="metric-sub">${esc(costSub)}</div></div>
     </div>
     <div class="split-2">
-      <div class="card"><h3 class="section-title">Model Quota Pools</h3><div class="quota-list">${quotasHtml}</div></div>
+      <div class="card"><h3 class="section-title">Model Quota Pools${snap.quotaStale ? ' <span class="badge warn">Stale</span>' : ''}</h3><div class="quota-list">${quotasHtml}</div></div>
       <div class="card">
         <h3 class="section-title">Context Cache &amp; Session Agents</h3>
         <div class="muted">Cached prefix ${ctxCached.toFixed(1)}% · New input ${ctxUncached.toFixed(1)}%</div>
@@ -116,7 +132,8 @@ export function renderOverview(snap: DashboardSnapshot): string {
         <div class="muted" style="margin:8px 0 4px">Session Agents (${snap.agents.length})</div>
         <div style="display:flex;flex-wrap:wrap;gap:5px">${agentsHtml}</div>
       </div>
-    </div>`;
+    </div>
+    ${renderContextXRayAndAdvisor(snap)}`;
 }
 
 export function renderStepsTableBody(
@@ -157,6 +174,9 @@ export function renderSteps(snap: DashboardSnapshot, st: ViewState): string {
     { id: 'all', label: 'All' },
     { id: 'anomalies', label: 'Flagged' },
     { id: 'low_cache', label: 'Low Cache' },
+    { id: 'cache_ttl_expired', label: 'TTL Expired' },
+    { id: 'model_switch_miss', label: 'Model Switch' },
+    { id: 'post_compact_rebuild', label: 'Post-Compact' },
     { id: 'slow_ttft', label: 'Slow TTFT' },
     { id: 'context_spike', label: 'Context Spike' },
     { id: 'compaction', label: 'Compacted' },
@@ -207,7 +227,10 @@ export function renderSafety(snap: DashboardSnapshot): string {
   const sf = snap.safety;
   const events = sf.recentEvents.length
     ? sf.recentEvents
-        .map((ev) => `<tr><td>${esc(fmtTime(ev.timestampMs))}</td><td>${esc(ev.source)}</td><td title="${esc(ev.monitor)}">${esc(formatSafetyMonitorName(ev.monitor))}</td><td><span class="badge ${ev.triggered ? 'bad' : 'ok'}">${ev.triggered ? 'Flagged' : 'Clear'}</span></td><td>${esc(ev.reason)}</td></tr>`)
+        .map((ev) => {
+          const badge = formatSafetyOutcomeBadge(ev);
+          return `<tr><td>${esc(fmtTime(ev.timestampMs))}</td><td>${esc(ev.source)}</td><td title="${esc(ev.monitor)}">${esc(formatSafetyMonitorName(ev.monitor))}</td><td><span class="badge ${badge.cls}">${badge.label}</span></td><td>${esc(ev.reason)}</td></tr>`;
+        })
         .join('')
     : '<tr><td colspan="5" class="empty">No flagged or deep safety reviews recorded yet.</td></tr>';
 

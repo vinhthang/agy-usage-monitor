@@ -25,6 +25,7 @@ interface UiState extends ViewState {
   agentFilter: string;
   livePoll: boolean;
   copyStatus: string;
+  handoffStatus: string;
   errorMsg: string | null;
   modalOpen: boolean;
   modalQuery: string;
@@ -43,6 +44,7 @@ const state: UiState = {
   sortKey: 'stepIndex',
   sortDesc: true,
   copyStatus: '',
+  handoffStatus: '',
   errorMsg: null,
   modalOpen: false,
   modalQuery: '',
@@ -51,6 +53,7 @@ const state: UiState = {
 
 const app = new App({ name: 'AGY Usage Monitor', version: '0.1.1' }, {});
 let inFlightPoll: Promise<void> | null = null;
+const copyTimers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
 const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
 function applyContext(ctx?: McpUiHostContext): void {
@@ -96,6 +99,7 @@ function render(): void {
         <select id="sel-agent" title="Filter Agent">${agentOpts}</select>
         <button type="button" id="btn-live" class="${state.livePoll ? 'active' : ''}">${state.livePoll ? 'Auto (3s)' : 'Paused'}</button>
         <button type="button" id="btn-refresh">Refresh</button>
+        <button type="button" id="btn-handoff">${state.handoffStatus || 'Copy Handoff'}</button>
         <button type="button" id="btn-export">${state.copyStatus || 'Copy Report'}</button>
       </div>
     </div>
@@ -142,7 +146,8 @@ function wireEvents(): void {
   });
   byId('btn-live')?.addEventListener('click', () => { state.livePoll = !state.livePoll; render(); });
   byId('btn-refresh')?.addEventListener('click', () => void pollSnapshot());
-  byId('btn-export')?.addEventListener('click', () => void exportReport());
+  byId('btn-handoff')?.addEventListener('click', () => void copyServerMarkdown('app_export_handoff', 'handoffStatus'));
+  byId('btn-export')?.addEventListener('click', () => void copyServerMarkdown('app_export_markdown', 'copyStatus'));
 
   for (const btn of document.querySelectorAll<HTMLElement>('[data-tab]')) {
     btn.addEventListener('click', () => { state.tab = btn.dataset.tab as MonitorTab; render(); });
@@ -229,10 +234,13 @@ async function pollSnapshot(): Promise<void> {
   return inFlightPoll;
 }
 
-async function exportReport(): Promise<void> {
+async function copyServerMarkdown(
+  toolName: 'app_export_markdown' | 'app_export_handoff',
+  statusKey: 'copyStatus' | 'handoffStatus'
+): Promise<void> {
   try {
     const res = await app.callServerTool({
-      name: 'app_export_markdown',
+      name: toolName,
       arguments: {
         ...(state.selectedConversationId ? { conversationId: state.selectedConversationId } : {}),
         range: state.range,
@@ -242,15 +250,16 @@ async function exportReport(): Promise<void> {
     const md = (res?.structuredContent as { markdown?: string } | undefined)?.markdown || '';
     if (md && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(md);
-      state.copyStatus = 'Copied';
+      state[statusKey] = 'Copied';
     } else {
-      state.copyStatus = 'Ready';
+      state[statusKey] = 'Ready';
     }
   } catch {
-    state.copyStatus = 'Failed';
+    state[statusKey] = 'Failed';
   }
   render();
-  setTimeout(() => { state.copyStatus = ''; render(); }, 1800);
+  if (copyTimers[statusKey]) clearTimeout(copyTimers[statusKey]);
+  copyTimers[statusKey] = setTimeout(() => { state[statusKey] = ''; render(); }, 1800);
 }
 
 async function boot(): Promise<void> {

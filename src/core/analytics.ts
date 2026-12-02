@@ -1,4 +1,5 @@
 import { fmtDurationSec } from '../ui/format.ts';
+import { toLocalDateKey } from './step-metrics.ts';
 import type {
   AnalyticsSummary,
   DailySeriesPoint,
@@ -9,26 +10,30 @@ import type {
 } from './types.ts';
 
 export function normalizeRange(raw?: string): HistoryRange {
-  if (raw === '1d' || raw === '7d' || raw === '14d' || raw === '30d' || raw === 'all') {
-    return raw;
-  }
+  if (raw === '1d' || raw === '7d' || raw === '14d' || raw === '30d' || raw === 'all') return raw;
   return '7d';
 }
 
 function rangeCutoffMs(range: HistoryRange, nowMs: number): number {
-  if (range === '1d') return nowMs - 24 * 3600 * 1000;
-  if (range === '7d') return nowMs - 7 * 24 * 3600 * 1000;
-  if (range === '14d') return nowMs - 14 * 24 * 3600 * 1000;
-  if (range === '30d') return nowMs - 30 * 24 * 3600 * 1000;
-  return 0;
+  const days = range === '1d' ? 1 : range === '7d' ? 7 : range === '14d' ? 14 : range === '30d' ? 30 : 0;
+  return days > 0 ? nowMs - days * 24 * 3600 * 1000 : 0;
 }
 
-function toDateKey(ms: number): string {
-  const d = new Date(ms);
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+function addRankedRow(
+  map: Map<string, RankedUsageRow>,
+  key: string,
+  label: string,
+  tokens: number,
+  cacheReadTokens: number,
+  costUsd: number,
+  count: number
+): void {
+  const prev = map.get(key) ?? { key, label, tokens: 0, cacheReadTokens: 0, costUsd: 0, count: 0 };
+  prev.tokens += tokens;
+  prev.cacheReadTokens += cacheReadTokens;
+  prev.costUsd += costUsd;
+  prev.count += count;
+  map.set(key, prev);
 }
 
 function addDailyPoint(
@@ -65,6 +70,8 @@ export function buildAnalyticsSummary(
 ): AnalyticsSummary {
   const cutoff = rangeCutoffMs(range, nowMs);
   const heatmapCutoff = nowMs - 90 * 24 * 3600 * 1000;
+  const minDailyKey = cutoff > 0 ? toLocalDateKey(cutoff) : '';
+  const minHeatmapKey = toLocalDateKey(heatmapCutoff);
 
   let totalTokens = 0;
   let totalUncachedInputTokens = 0;
@@ -90,69 +97,118 @@ export function buildAnalyticsSummary(
     let sessOut = 0;
     let sessCost = 0;
     let sessSaved = 0;
+    const sessModels = new Map<string, { label: string; tok: number; cached: number; cost: number; steps: number }>();
+    const sessDates = new Map<string, { uncached: number; cached: number; out: number; cost: number }>();
     for (const m of members) {
       sessUncached += m.totalUncachedInputTokens;
       sessCached += m.totalCacheReadTokens;
       sessOut += m.totalOutputTokens;
       sessCost += m.totalCostUsd ?? 0;
       sessSaved += m.totalCacheSavedUsd ?? 0;
+      if (m.byModel && Object.keys(m.byModel).length > 0) {
+        for (const s of Object.values(m.byModel)) {
+          const prev = sessModels.get(s.modelId) || { label: s.label, tok: 0, cached: 0, cost: 0, steps: 0 };
+          prev.tok += s.uncachedInputTokens + s.cacheReadTokens + s.outputTokens;
+          prev.cached += s.cacheReadTokens;
+          prev.cost += s.costUsd;
+          prev.steps += s.steps;
+          sessModels.set(s.modelId, prev);
+        }
+      } else {
+        const mTok = m.totalUncachedInputTokens + m.totalCacheReadTokens + m.totalOutputTokens;
+        if (mTok > 0) {
+          const mk = m.primaryModelId || 'unknown';
+          const prev = sessModels.get(mk) || { label: m.primaryModelLabel || mk, tok: 0, cached: 0, cost: 0, steps: 0 };
+          prev.tok += mTok;
+          prev.cached += m.totalCacheReadTokens;
+          prev.cost += m.totalCostUsd ?? 0;
+          prev.steps += m.stepCount;
+          sessModels.set(mk, prev);
+        }
+      }
+      if (m.byDate && Object.keys(m.byDate).length > 0) {
+        for (const d of Object.values(m.byDate)) {
+          const prev = sessDates.get(d.dateKey) || { uncached: 0, cached: 0, out: 0, cost: 0 };
+          prev.uncached += d.uncachedInputTokens;
+          prev.cached += d.cacheReadTokens;
+          prev.out += d.outputTokens;
+          prev.cost += d.costUsd;
+          sessDates.set(d.dateKey, prev);
+        }
+      }
     }
     const sessTok = sessUncached + sessCached + sessOut;
 
     if (root.lastModifiedMs >= heatmapCutoff && sessTok > 0) {
-      addDailyPoint(heatmapMap, toDateKey(root.lastModifiedMs), sessUncached, sessCached, sessOut, sessCost);
+      if (sessDates.size > 0) {
+        for (const [dk, d] of sessDates.entries()) {
+          if (dk >= minHeatmapKey) addDailyPoint(heatmapMap, dk, d.uncached, d.cached, d.out, d.cost);
+        }
+      } else {
+        addDailyPoint(heatmapMap, toLocalDateKey(root.lastModifiedMs), sessUncached, sessCached, sessOut, sessCost);
+      }
     }
     if (root.lastModifiedMs < cutoff) continue;
 
-    sessionCount += 1;
-    totalUncachedInputTokens += sessUncached;
-    totalCacheReadTokens += sessCached;
-    totalOutputTokens += sessOut;
-    totalTokens += sessTok;
-    totalCostUsd += sessCost;
-    cacheSavingsUsd += sessSaved;
-
-    if (root.lastModifiedMs > 0) {
-      addDailyPoint(dailyMap, toDateKey(root.lastModifiedMs), sessUncached, sessCached, sessOut, sessCost);
+    let inUncached = sessUncached;
+    let inCached = sessCached;
+    let inOut = sessOut;
+    let inCost = sessCost;
+    if (sessDates.size > 0 && minDailyKey) {
+      inUncached = 0;
+      inCached = 0;
+      inOut = 0;
+      inCost = 0;
+      for (const [dk, d] of sessDates.entries()) {
+        if (dk >= minDailyKey) {
+          inUncached += d.uncached;
+          inCached += d.cached;
+          inOut += d.out;
+          inCost += d.cost;
+          addDailyPoint(dailyMap, dk, d.uncached, d.cached, d.out, d.cost);
+        }
+      }
+    } else if (root.lastModifiedMs > 0) {
+      addDailyPoint(dailyMap, toLocalDateKey(root.lastModifiedMs), sessUncached, sessCached, sessOut, sessCost);
     }
 
-    const modelKey = root.primaryModelId || 'unknown';
-    const mPrev = modelMap.get(modelKey) || {
-      key: modelKey,
-      label: root.primaryModelLabel || modelKey,
-      tokens: 0,
-      cacheReadTokens: 0,
-      costUsd: 0,
-      count: 0,
-    };
-    mPrev.tokens += sessTok;
-    mPrev.cacheReadTokens += sessCached;
-    mPrev.costUsd += sessCost;
-    mPrev.count += 1;
-    modelMap.set(modelKey, mPrev);
+    const inTok = inUncached + inCached + inOut;
+    if (sessDates.size > 0 && minDailyKey && inTok <= 0 && sessTok > 0) continue;
+    const ratio = sessTok > 0 ? inTok / sessTok : 1;
 
-    const wsKey = root.workspace || '(no workspace)';
-    const wPrev = workspaceMap.get(wsKey) || {
-      key: wsKey,
-      label: wsKey,
-      tokens: 0,
-      cacheReadTokens: 0,
-      costUsd: 0,
-      count: 0,
-    };
-    wPrev.tokens += sessTok;
-    wPrev.cacheReadTokens += sessCached;
-    wPrev.costUsd += sessCost;
-    wPrev.count += 1;
-    workspaceMap.set(wsKey, wPrev);
+    sessionCount += 1;
+    totalUncachedInputTokens += inUncached;
+    totalCacheReadTokens += inCached;
+    totalOutputTokens += inOut;
+    totalTokens += inTok;
+    totalCostUsd += inCost;
+    cacheSavingsUsd += sessSaved * ratio;
 
-    if (sessTok > 0) {
+    if (sessModels.size > 0) {
+      for (const [mk, mv] of sessModels.entries()) {
+        addRankedRow(
+          modelMap,
+          mk,
+          mv.label,
+          Math.round(mv.tok * ratio),
+          Math.round(mv.cached * ratio),
+          mv.cost * ratio,
+          1
+        );
+      }
+    } else {
+      const mk = root.primaryModelId || 'unknown';
+      addRankedRow(modelMap, mk, root.primaryModelLabel || mk, inTok, inCached, inCost, 1);
+    }
+    addRankedRow(workspaceMap, root.workspace || '(no workspace)', root.workspace || '(no workspace)', inTok, inCached, inCost, 1);
+
+    if (inTok > 0) {
       sessionRows.push({
         key: root.conversationId,
         label: root.title,
-        tokens: sessTok,
-        cacheReadTokens: sessCached,
-        costUsd: sessCost,
+        tokens: inTok,
+        cacheReadTokens: inCached,
+        costUsd: inCost,
         count: root.stepCount,
       });
     }

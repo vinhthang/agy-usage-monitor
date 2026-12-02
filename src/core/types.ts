@@ -1,6 +1,13 @@
 export type MonitorTab = 'overview' | 'steps' | 'analytics' | 'safety';
 export type HistoryRange = '1d' | '7d' | '14d' | '30d' | 'all';
-export type AnomalyFlag = 'low_cache' | 'slow_ttft' | 'context_spike' | 'compaction';
+export type AnomalyFlag =
+  | 'low_cache'
+  | 'cache_ttl_expired'
+  | 'model_switch_miss'
+  | 'post_compact_rebuild'
+  | 'slow_ttft'
+  | 'context_spike'
+  | 'compaction';
 
 export interface ModelIdentity {
   rawModel: string;
@@ -9,15 +16,79 @@ export interface ModelIdentity {
   family: 'gemini' | 'claude' | 'gpt' | 'unknown';
 }
 
-export interface ModelPricingRate {
+export interface TieredRate {
   /** USD per 1M uncached input tokens */
   input: number;
   /** USD per 1M cache-read tokens */
   cacheRead: number;
   /** USD per 1M output/thinking tokens */
   output: number;
+}
+
+export interface ModelPricingRate extends TieredRate {
   family: 'gemini' | 'claude' | 'gpt';
   label: string;
+  above200k?: TieredRate;
+}
+
+export interface ModelUsageSlice {
+  modelId: string;
+  label: string;
+  uncachedInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  steps: number;
+}
+
+export interface DailyUsageSlice {
+  dateKey: string;
+  uncachedInputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export interface CacheTtlStatus {
+  modelId: string;
+  modelLabel: string;
+  ttlSeconds: number;
+  elapsedSeconds: number;
+  remainingSeconds: number;
+  state: 'hot' | 'cooling' | 'expired';
+}
+
+export type ContextBucketId =
+  | 'system_schemas'
+  | 'tool_outputs'
+  | 'assistant_thinking'
+  | 'subagent_msgs'
+  | 'user_prompts';
+
+export interface ContextBucketShare {
+  id: ContextBucketId;
+  label: string;
+  tokens: number;
+  pct: number;
+}
+
+export interface CompactionAdvice {
+  recommended: boolean;
+  reason: string;
+  breakEvenTurns: number | null;
+  estimatedRebuildCostUsd: number | null;
+  projectedSavedPerTurnUsd: number | null;
+}
+
+export interface ContextInsights {
+  latestContextTokens: number;
+  windowLimitTokens: number;
+  longContextCliffTokens: number;
+  compactionThresholdTokens: number;
+  inLongContextTier: boolean;
+  cacheTtl: CacheTtlStatus | null;
+  buckets: ContextBucketShare[];
+  compaction: CompactionAdvice;
 }
 
 export interface StepCostBreakdown {
@@ -44,6 +115,7 @@ export interface StepMetricsRow {
   type: string;
   status: string;
   createdAtMs: number;
+  finishedAtMs?: number;
   modelId: string;
   modelLabel: string;
   uncachedInputTokens: number;
@@ -88,6 +160,9 @@ export interface QuotaPoolSummary {
   weekly: QuotaWindowBucket | null;
   buckets: QuotaWindowBucket[];
   models: string[];
+  burnRatePctPerHour?: number | null;
+  exhaustsInSeconds?: number | null;
+  staleAgeSeconds?: number | null;
 }
 
 export interface PlanCreditsSummary {
@@ -124,6 +199,9 @@ export interface SessionSummaryRecord {
   latestCacheHitPct: number | null;
   primaryModelId: string;
   primaryModelLabel: string;
+  byModel?: Record<string, ModelUsageSlice>;
+  byDate?: Record<string, DailyUsageSlice>;
+  firstEditContextTokens?: number | null;
 }
 
 export interface SafetyMonitorEvent {
@@ -197,7 +275,10 @@ export interface DashboardSnapshot {
   totalStepsCount: number;
   sessions: SessionSummaryRecord[];
   quotaPools: QuotaPoolSummary[];
+  quotaStale?: boolean;
+  quotaFetchedAtMs?: number | null;
   planCredits: PlanCreditsSummary | null;
   analytics: AnalyticsSummary;
   safety: SafetyMonitorSummary;
+  contextInsights?: ContextInsights | null;
 }

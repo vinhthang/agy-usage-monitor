@@ -1,13 +1,21 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { buildAnalyticsSummary, exportSessionMarkdown, normalizeRange } from './analytics.ts';
+import { buildContextInsights, exportHandoffMarkdown } from './context-insights.ts';
 import { LsClient } from './ls-client.ts';
 import { buildDynamicModelMap, type ClientModelConfigLike } from './pricing.ts';
 import { buildQuotaPools, buildQuotaPoolsFromSummary } from './quota-pools.ts';
+import { QuotaVelocityTracker } from './quota-tracker.ts';
 import { SafetyLogScanner } from './safety-scanner.ts';
 import { SqliteTrajectoryLedger } from './sqlite-ledger.ts';
 import { extractTrajectoryStepMetrics, summarizeSessionSteps } from './step-metrics.ts';
-import { readTranscriptSteps, resolveSafeTranscriptPath } from './transcript-reader.ts';
+import {
+  isValidConversationId,
+  readTranscriptHints,
+  readTranscriptSteps,
+  resolveSafeTranscriptPath,
+  type TranscriptHintSummary,
+} from './transcript-reader.ts';
 import type {
   AgentDescriptor,
   DashboardSnapshot,
@@ -33,12 +41,14 @@ export class UsageAggregator {
   private readonly lsClient: LsClient;
   private readonly ledger: SqliteTrajectoryLedger;
   private readonly safetyScanner: SafetyLogScanner;
+  private readonly quotaTracker: QuotaVelocityTracker;
   private readonly brainDir: string;
 
   constructor(options: {
     lsClient?: LsClient;
     ledger?: SqliteTrajectoryLedger;
     safetyScanner?: SafetyLogScanner;
+    quotaTracker?: QuotaVelocityTracker;
     brainDir?: string;
     dataDir?: string;
   } = {}) {
@@ -47,6 +57,7 @@ export class UsageAggregator {
     this.lsClient = options.lsClient || new LsClient();
     this.ledger = options.ledger || new SqliteTrajectoryLedger({ brainDir: this.brainDir, dataDir: options.dataDir });
     this.safetyScanner = options.safetyScanner || new SafetyLogScanner();
+    this.quotaTracker = options.quotaTracker || new QuotaVelocityTracker({ dataDir: options.dataDir });
   }
 
   private async loadAgentSteps(
@@ -113,7 +124,9 @@ export class UsageAggregator {
 
     const dynamicMap = buildDynamicModelMap(configs);
     const summaryPools = buildQuotaPoolsFromSummary(quotaSummary, nowMs);
-    const quotaPools = summaryPools.length > 0 ? summaryPools : buildQuotaPools(configs, nowMs);
+    const rawPools = summaryPools.length > 0 ? summaryPools : buildQuotaPools(configs, nowMs);
+    const trackedQuota = this.quotaTracker.recordAndEnrich(rawPools, nowMs);
+    const quotaPools = trackedQuota.pools;
     const { sqliteConnected, roots, allById, childrenByParent } = this.ledger.listSessions(dynamicMap);
 
     const requestedId = String(query.conversationId || '').trim();
@@ -174,7 +187,11 @@ export class UsageAggregator {
 
     const agentFilter = String(query.agentFilter || '').trim();
     const filteredSteps = agentFilter ? allSteps.filter((s) => s.agentId === agentFilter) : allSteps;
+    let hints: TranscriptHintSummary | null = null;
     if (selectedRoot) {
+      const hintTargetId = agentFilter && allById.has(agentFilter) ? agentFilter : selectedRoot.conversationId;
+      const txPath = resolveSafeTranscriptPath(this.brainDir, hintTargetId);
+      if (txPath) hints = readTranscriptHints(txPath);
       const summarySteps = agentFilter ? filteredSteps : allSteps;
       if (summarySteps.length > 0) {
         activeSession = {
@@ -188,6 +205,7 @@ export class UsageAggregator {
         };
       }
     }
+    const contextInsights = buildContextInsights({ steps: filteredSteps, hints, nowMs });
     const totalStepsCount = filteredSteps.length;
     const cappedSteps =
       filteredSteps.length > MAX_SNAPSHOT_STEPS
@@ -206,9 +224,29 @@ export class UsageAggregator {
       totalStepsCount,
       sessions: roots.slice(0, MAX_SNAPSHOT_SESSIONS),
       quotaPools,
+      quotaStale: trackedQuota.stale,
+      quotaFetchedAtMs: trackedQuota.fetchedAtMs,
       planCredits,
       analytics: buildAnalyticsSummary(roots, allById, range, nowMs),
       safety: this.safetyScanner.scan(),
+      contextInsights,
     };
+  }
+
+  async exportHandoff(query: SnapshotQuery = {}): Promise<string> {
+    const snap = await this.getSnapshot(query);
+    const filterId = String(query.agentFilter || '').trim();
+    const targetId = filterId && isValidConversationId(filterId) ? filterId : snap.selectedConversationId;
+    const txPath = targetId ? resolveSafeTranscriptPath(this.brainDir, targetId) : null;
+    const hints = txPath ? readTranscriptHints(txPath) : null;
+    const activeSubs = snap.agents.filter((a) => !a.isMain).map((a) => a.name);
+    return exportHandoffMarkdown({
+      session: snap.activeSession,
+      steps: snap.steps,
+      hints,
+      insights: snap.contextInsights,
+      activeSubagents: activeSubs,
+      nowMs: snap.generatedAtMs,
+    });
   }
 }

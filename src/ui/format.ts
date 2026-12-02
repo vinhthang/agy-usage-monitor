@@ -1,4 +1,4 @@
-import type { AnomalyFlag, QuotaPoolSummary } from '../core/types.ts';
+import type { AnomalyFlag, QuotaPoolSummary, SafetyMonitorEvent } from '../core/types.ts';
 
 export function esc(raw: unknown): string {
   return String(raw ?? '')
@@ -58,6 +58,9 @@ export function fmtTime(ms: number): string {
 
 export function formatAnomalyLabel(flag: AnomalyFlag): string {
   if (flag === 'low_cache') return 'Low Cache';
+  if (flag === 'cache_ttl_expired') return 'TTL Expired';
+  if (flag === 'model_switch_miss') return 'Model Switch';
+  if (flag === 'post_compact_rebuild') return 'Post-Compact';
   if (flag === 'slow_ttft') return 'Slow TTFT';
   if (flag === 'context_spike') return 'Context Spike';
   if (flag === 'compaction') return 'Compacted';
@@ -73,6 +76,16 @@ export function formatSafetyMonitorName(raw: string): string {
     .replace(/[_-]+/g, ' ')
     .replace(/\b\w/g, (ch) => ch.toUpperCase())
     .trim() || 'Safety Monitor';
+}
+
+export function formatSafetyOutcomeBadge(
+  ev: Pick<SafetyMonitorEvent, 'monitor' | 'triggered'>
+): { label: string; cls: 'ok' | 'warn' | 'bad' } {
+  if (!ev.triggered) return { label: 'Clear', cls: 'ok' };
+  const nl = String(ev.monitor || '').toLowerCase();
+  if (nl.includes('flash_lite')) return { label: 'Escalated', cls: 'warn' };
+  if (nl === 'agy_tool_safety') return { label: 'Blocked', cls: 'bad' };
+  return { label: 'Flagged', cls: 'bad' };
 }
 
 export interface PaceBadge {

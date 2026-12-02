@@ -157,6 +157,7 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
         getQuotaPools: async () => currentPools,
         getSnapshot: async () => ({ ...fakeSnapshot, quotaPools: currentPools }),
         exportMarkdown: async () => '# Report',
+        exportHandoff: async () => '# Handoff Brief',
       });
 
       const replies = await sendJsonRpcLines(server, [
@@ -167,9 +168,10 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
         { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://agy-usage-monitor/app.html' } },
         { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'open_usage_monitor', arguments: {} } },
         { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'app_get_snapshot', arguments: { range: '7d' } } },
+        { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'app_export_handoff', arguments: {} } },
       ]);
 
-      assert.equal(replies.length, 6);
+      assert.equal(replies.length, 7);
       const byId = (reqId: number) => replies.find((r) => r.id === reqId);
 
       const initRes = byId(1)?.result as { capabilities: { tools: { listChanged: boolean } } };
@@ -180,8 +182,21 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
       };
       const openTool = toolsRes.tools.find((t) => t.name === 'open_usage_monitor');
       const pollTool = toolsRes.tools.find((t) => t.name === 'app_get_snapshot');
+      const handoffTool = toolsRes.tools.find((t) => t.name === 'app_export_handoff');
       assert.ok(openTool);
       assert.ok(pollTool);
+      assert.ok(handoffTool);
+      assert.deepEqual((handoffTool._meta?.ui as { visibility: string[] }).visibility, ['app']);
+      const modelTools = toolsRes.tools.filter((t) =>
+        ((t._meta?.ui as { visibility?: string[] })?.visibility || []).includes('model')
+      );
+      assert.deepEqual(
+        modelTools.map((t) => t.name),
+        ['open_usage_monitor']
+      );
+
+      const handoffRes = byId(8)?.result as { structuredContent: { markdown: string } };
+      assert.equal(handoffRes.structuredContent.markdown, '# Handoff Brief');
       assert.equal(openTool.title, 'Usage Monitor · 30m 92% · Wk 50%');
       const entrypoints = (openTool._meta?.['com.google.antigravity/ui'] as { entrypoints: Array<{ title: string }> }).entrypoints;
       assert.equal(entrypoints[0].title, 'Usage Monitor · 30m 92% · Wk 50%');

@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildQuotaPools, buildQuotaPoolsFromSummary } from '../src/core/quota-pools.ts';
+import { QuotaVelocityTracker } from '../src/core/quota-tracker.ts';
 
 describe('quota-pools & even-pace marker', () => {
   it('groups clientModelConfigs into Gemini 4 and Claude & GPT pools with linear pace delta', () => {
@@ -147,5 +151,44 @@ describe('quota-pools & even-pace marker', () => {
     assert.equal(claude.weekly?.remainingPct, 0);
     assert.equal(claude.fiveHour?.disabled, true);
     assert.equal(claude.remainingPct, 0);
+  });
+
+  it('tracks rolling burn-rate runway and serves stale cached quotas when LS is offline', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-qtrack-'));
+    try {
+      const tracker = new QuotaVelocityTracker({ dataDir: dir });
+      const t0 = Date.parse('2026-12-01T02:00:00Z');
+      const makePool = (pct: number, resetSec: number) =>
+        buildQuotaPools(
+          [{ label: 'Gemini 4 Neon', modelId: 'gemini-4-neon', quotaInfo: { remainingFraction: pct / 100, resetTime: new Date(t0 + resetSec * 1000).toISOString() } }],
+          t0
+        );
+
+      tracker.recordAndEnrich(makePool(90, 14_400), t0);
+      const t1 = t0 + 5 * 60 * 1000; // +5 min
+      const res1 = tracker.recordAndEnrich(makePool(80, 14_100), t1);
+      assert.equal(res1.stale, false);
+      assert.ok((res1.pools[0].burnRatePctPerHour ?? 0) >= 119 && (res1.pools[0].burnRatePctPerHour ?? 0) <= 121);
+      assert.ok((res1.pools[0].exhaustsInSeconds ?? 0) >= 2350 && (res1.pools[0].exhaustsInSeconds ?? 0) <= 2450);
+
+      // Simulate quota reset jump (80% -> 100%), then a fresh 2% drop over 1m (= 120%/hr)
+      const t2 = t1 + 60_000;
+      const resReset = tracker.recordAndEnrich(makePool(100, 18_000), t2);
+      assert.equal(resReset.pools[0].burnRatePctPerHour ?? null, null);
+      const t3 = t2 + 60_000;
+      const resAfterReset = tracker.recordAndEnrich(makePool(98, 17_940), t3);
+      assert.ok((resAfterReset.pools[0].burnRatePctPerHour ?? 0) >= 119 && (resAfterReset.pools[0].burnRatePctPerHour ?? 0) <= 121);
+
+      // Re-instantiate tracker offline (LS unreachable -> empty live pools)
+      const trackerReloaded = new QuotaVelocityTracker({ dataDir: dir });
+      const tOffline = t3 + 120_000;
+      const offline = trackerReloaded.recordAndEnrich([], tOffline);
+      assert.equal(offline.stale, true);
+      assert.equal(offline.pools.length, 1);
+      assert.equal(offline.pools[0].remainingPct, 98);
+      assert.equal(offline.pools[0].staleAgeSeconds, 120);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

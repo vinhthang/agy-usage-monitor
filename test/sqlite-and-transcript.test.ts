@@ -1,11 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   isValidConversationId,
+  readTranscriptHints,
   readTranscriptSteps,
   resolveSafeTranscriptPath,
 } from '../src/core/transcript-reader.ts';
@@ -172,6 +173,95 @@ describe('transcript-reader & read-only sqlite-ledger', () => {
       assert.deepEqual(snap.roots[0].childIds, ['child-1']);
       assert.equal(snap.roots[0].workspace, 'demo-project');
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('extracts user requests, touched files, and char buckets via readTranscriptHints', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-hints-'));
+    try {
+      const txPath = join(dir, 'transcript.jsonl');
+      writeFileSync(
+        txPath,
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\nFix cache TTL leak\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>',
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'USER_INPUT',
+            content: 'Follow-up prompt\n<USER_SETTINGS_CHANGE>\nModel changed to Carbon\n</USER_SETTINGS_CHANGE>',
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            thinking: 'Checking src/core/pricing.ts',
+            content: 'Updating pricing logic',
+            tool_calls: [{ name: 'read_file', args: { Path: '/repo/src/core/pricing.ts' } }],
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: 'GENERIC',
+            content: '1: export const X = 1;\n'.repeat(20),
+          }),
+        ].join('\n'),
+        'utf8'
+      );
+
+      const hints = readTranscriptHints(txPath);
+      assert.deepEqual(hints.recentUserRequests, ['Fix cache TTL leak', 'Follow-up prompt']);
+      assert.deepEqual(hints.touchedFiles, ['/repo/src/core/pricing.ts']);
+      assert.ok(hints.charBuckets.toolOutputs > hints.charBuckets.userPrompts);
+      assert.ok(hints.charBuckets.assistantAndThinking > 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to immutable read-only SQLite URI when WAL DB lives in read-only directory without -shm', () => {
+    if (process.platform === 'win32') return;
+    const dir = mkdtempSync(join(tmpdir(), 'agy-wal-ro-'));
+    const roDir = join(dir, 'locked');
+    mkdirSync(roDir, { recursive: true });
+    try {
+      const dbPath = join(roDir, 'conversation_summaries.db');
+      const dataDir = join(dir, 'data');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT "",
+          step_count INTEGER NOT NULL DEFAULT 0,
+          last_modified_time DATETIME NOT NULL,
+          workspace_uris TEXT NOT NULL DEFAULT "",
+          status TEXT NOT NULL DEFAULT "",
+          agent_name TEXT NOT NULL DEFAULT "",
+          parent_conversation_id TEXT NOT NULL DEFAULT "",
+          nesting_depth INTEGER NOT NULL DEFAULT 0,
+          last_user_input_time DATETIME NOT NULL DEFAULT ""
+        );
+        CREATE TABLE conversation_parents (
+          conversation_id TEXT PRIMARY KEY,
+          parent_id TEXT NOT NULL
+        );
+      `);
+      db.prepare(`
+        INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time)
+        VALUES ('wal-ro-1', 'Immutable WAL', 2, '2026-12-01 02:30:00+00:00')
+      `).run();
+      db.close();
+
+      chmodSync(roDir, 0o555);
+      const ledger = new SqliteTrajectoryLedger({ dbPath, dataDir });
+      const snap = ledger.listSessions();
+      assert.equal(snap.sqliteConnected, true);
+      assert.equal(snap.roots.length, 1);
+      assert.equal(snap.roots[0].conversationId, 'wal-ro-1');
+    } finally {
+      chmodSync(roDir, 0o755);
       rmSync(dir, { recursive: true, force: true });
     }
   });

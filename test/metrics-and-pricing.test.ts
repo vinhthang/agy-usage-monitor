@@ -11,7 +11,12 @@ import {
   buildDynamicModelMap,
   loadPricingOverrides,
 } from '../src/core/pricing.ts';
-import { extractTrajectoryStepMetrics, summarizeSessionSteps } from '../src/core/step-metrics.ts';
+import {
+  classifyColdCacheFlag,
+  extractTrajectoryStepMetrics,
+  getModelCacheTtlSeconds,
+  summarizeSessionSteps,
+} from '../src/core/step-metrics.ts';
 import { buildAnalyticsSummary, exportSessionMarkdown } from '../src/core/analytics.ts';
 import type { DashboardSnapshot, SessionSummaryRecord } from '../src/core/types.ts';
 
@@ -93,6 +98,42 @@ describe('pricing & model identity', () => {
     } finally {
       if (prevEnv === undefined) delete process.env.AGY_USAGE_MONITOR_PRICING_FILE;
       else process.env.AGY_USAGE_MONITOR_PRICING_FILE = prevEnv;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('applies above200k tiered rates when total context exceeds 200k tokens and parses custom above200k overrides', () => {
+    const baseCost = estimateStepCostUsd('gemini-4-neon-high', 50_000, 100_000, 10_000);
+    assert.ok(baseCost !== null);
+    // 50k * $3 + 100k * $0.3 + 10k * $15 = 0.15 + 0.03 + 0.15 = 0.33
+    assert.equal(Number(baseCost.totalUsd.toFixed(6)), 0.33);
+
+    const longCost = estimateStepCostUsd('gemini-4-neon-high', 50_000, 200_000, 10_000);
+    assert.ok(longCost !== null);
+    // 250k > 200k => above200k (6.0 / 0.6 / 30.0): 50k*$6 + 200k*$0.6 + 10k*$30 = 0.30 + 0.12 + 0.30 = 0.72
+    assert.equal(Number(longCost.totalUsd.toFixed(6)), 0.72);
+    assert.equal(Number(longCost.cacheSavedUsd.toFixed(6)), 1.08);
+
+    const dir = mkdtempSync(join(tmpdir(), 'agy-pricing-200k-'));
+    try {
+      const cfgPath = join(dir, 'pricing.json');
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          'gemini-4-carbon': {
+            input: 4.0,
+            cacheRead: 0.4,
+            output: 20.0,
+            family: 'gemini',
+            label: 'Carbon',
+            above200k: { input: 10.0, cacheRead: 1.0, output: 50.0 },
+          },
+        }),
+        'utf8'
+      );
+      const loaded = loadPricingOverrides(cfgPath);
+      assert.deepEqual(loaded['gemini-4-carbon']?.above200k, { input: 10.0, cacheRead: 1.0, output: 50.0 });
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -291,5 +332,192 @@ describe('trajectory step metrics & anomaly detection', () => {
     const md = exportSessionMarkdown(snap);
     assert.ok(md.includes('30m 92%'));
     assert.ok(md.includes('$1.62'));
+  });
+
+  it('attributes 3-way cold-cache causes (TTL expired, model switch, post-compact rebuild)', () => {
+    assert.equal(getModelCacheTtlSeconds('gemini-4-carbon-high'), 90);
+    assert.equal(getModelCacheTtlSeconds('claude-opus-5-5-high'), 120);
+    assert.equal(getModelCacheTtlSeconds('gemini-4-neon-high'), 180);
+    assert.equal(getModelCacheTtlSeconds('gpt-5'), 300);
+
+    assert.equal(
+      classifyColdCacheFlag({
+        prevFinishedAtMs: 1_000_000,
+        currCreatedAtMs: 1_100_000, // 100s > 90s Carbon TTL
+        prevModelId: 'gemini-4-carbon-high',
+        currModelId: 'gemini-4-carbon-high',
+        prevCompacted: false,
+      }),
+      'cache_ttl_expired'
+    );
+
+    const steps = [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'DONE',
+        metadata: {
+          createdAt: '2026-12-01T02:00:00.000Z',
+          viewableAt: '2026-12-01T02:00:01.000Z',
+          finishedGeneratingAt: '2026-12-01T02:00:03.000Z',
+          modelUsage: { model: 'gemini-4-carbon-high', inputTokens: '10000', cacheReadTokens: '80000', outputTokens: '200' },
+        },
+        plannerResponse: { toolCalls: [{ name: 'read_file' }] },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'DONE',
+        metadata: {
+          createdAt: '2026-12-01T02:02:00.000Z', // 117s > 90s Carbon TTL
+          viewableAt: '2026-12-01T02:02:01.000Z',
+          finishedGeneratingAt: '2026-12-01T02:02:02.000Z',
+          modelUsage: { model: 'gemini-4-carbon-high', inputTokens: '90000', cacheReadTokens: '5000', outputTokens: '100' },
+        },
+        plannerResponse: { toolCalls: [] },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'DONE',
+        metadata: {
+          createdAt: '2026-12-01T02:02:10.000Z',
+          viewableAt: '2026-12-01T02:02:11.000Z',
+          finishedGeneratingAt: '2026-12-01T02:02:12.000Z',
+          modelUsage: { model: 'gemini-4-hydrogen-high', inputTokens: '95000', cacheReadTokens: '2000', outputTokens: '100' },
+        },
+        plannerResponse: { toolCalls: [{ name: 'edit_file' }] },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'DONE',
+        metadata: {
+          createdAt: '2026-12-01T02:02:20.000Z',
+          viewableAt: '2026-12-01T02:02:21.000Z',
+          finishedGeneratingAt: '2026-12-01T02:02:22.000Z',
+          modelUsage: { model: 'gemini-4-hydrogen-high', inputTokens: '30000', cacheReadTokens: '1000', outputTokens: '100' },
+        },
+        plannerResponse: { toolCalls: [] },
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'DONE',
+        metadata: {
+          createdAt: '2026-12-01T02:02:30.000Z',
+          viewableAt: '2026-12-01T02:02:31.000Z',
+          finishedGeneratingAt: '2026-12-01T02:02:32.000Z',
+          modelUsage: { model: 'gemini-4-hydrogen-high', inputTokens: '35000', cacheReadTokens: '2000', outputTokens: '100' },
+        },
+        plannerResponse: { toolCalls: [] },
+      },
+    ];
+
+    const rows = extractTrajectoryStepMetrics(steps, {
+      id: 'main',
+      name: 'Main Agent',
+      role: 'coordinator',
+      isMain: true,
+    });
+    assert.ok(rows[1].anomalies.includes('low_cache'));
+    assert.ok(rows[1].anomalies.includes('cache_ttl_expired'));
+    assert.ok(rows[2].anomalies.includes('low_cache'));
+    assert.ok(rows[2].anomalies.includes('model_switch_miss'));
+    assert.ok(rows[3].anomalies.includes('compaction'));
+    assert.ok(rows[4].anomalies.includes('low_cache'));
+    assert.ok(rows[4].anomalies.includes('post_compact_rebuild'));
+
+    const summary = summarizeSessionSteps(rows);
+    assert.equal(summary.firstEditContextTokens, 97_000);
+    assert.ok(summary.byModel?.['gemini-4-carbon-high']);
+    assert.ok(summary.byModel?.['gemini-4-hydrogen-high']);
+    assert.equal(summary.byModel?.['gemini-4-carbon-high'].steps, 2);
+    assert.equal(summary.byModel?.['gemini-4-hydrogen-high'].steps, 3);
+  });
+
+  it('rolls up multi-model byModel and multi-day byDate slices accurately in analytics', () => {
+    const nowMs = Date.parse('2026-12-01T12:00:00Z');
+    const session: SessionSummaryRecord = {
+      conversationId: 'multi-1',
+      title: 'Plan + Execute',
+      status: 'IDLE',
+      workspace: 'repo',
+      stepCount: 7,
+      lastModifiedMs: nowMs,
+      lastUserInputMs: nowMs,
+      subagentCount: 0,
+      childIds: [],
+      agentName: '',
+      parentConversationId: '',
+      nestingDepth: 0,
+      totalUncachedInputTokens: 21_000,
+      totalCacheReadTokens: 81_000,
+      totalOutputTokens: 2_100,
+      totalThinkingTokens: 500,
+      totalCostUsd: 0.95,
+      totalCacheSavedUsd: 0.5,
+      avgTps: 80,
+      avgTtftMs: 700,
+      latestContextTokens: 30_000,
+      latestCacheHitPct: 80,
+      primaryModelId: 'gemini-4-hydrogen-high',
+      primaryModelLabel: 'Gemini 4 Hydrogen (High)',
+      byModel: {
+        'gemini-4-carbon-high': {
+          modelId: 'gemini-4-carbon-high',
+          label: 'Gemini 4 Carbon (High)',
+          uncachedInputTokens: 15_000,
+          cacheReadTokens: 40_000,
+          outputTokens: 1_500,
+          costUsd: 0.8,
+          steps: 2,
+        },
+        'gemini-4-hydrogen-high': {
+          modelId: 'gemini-4-hydrogen-high',
+          label: 'Gemini 4 Hydrogen (High)',
+          uncachedInputTokens: 5_000,
+          cacheReadTokens: 40_000,
+          outputTokens: 500,
+          costUsd: 0.1,
+          steps: 5,
+        },
+      },
+      byDate: {
+        '2026-11-20': {
+          dateKey: '2026-11-20',
+          uncachedInputTokens: 1_000,
+          cacheReadTokens: 1_000,
+          outputTokens: 100,
+          costUsd: 0.05,
+        },
+        '2026-11-30': {
+          dateKey: '2026-11-30',
+          uncachedInputTokens: 15_000,
+          cacheReadTokens: 40_000,
+          outputTokens: 1_500,
+          costUsd: 0.8,
+        },
+        '2026-12-01': {
+          dateKey: '2026-12-01',
+          uncachedInputTokens: 5_000,
+          cacheReadTokens: 40_000,
+          outputTokens: 500,
+          costUsd: 0.1,
+        },
+      },
+    };
+    const analytics = buildAnalyticsSummary([session], new Map([[session.conversationId, session]]), '7d', nowMs);
+    const carbonRow = analytics.topModels.find((m) => m.key === 'gemini-4-carbon-high');
+    const hydroRow = analytics.topModels.find((m) => m.key === 'gemini-4-hydrogen-high');
+    assert.ok(carbonRow && hydroRow);
+    assert.equal(analytics.totalTokens, 102_000);
+    assert.equal(Number(analytics.totalCostUsd.toFixed(2)), 0.9);
+    assert.equal(analytics.topWorkspaces[0]?.tokens, 102_000);
+    assert.equal(analytics.topSessions[0]?.tokens, 102_000);
+    assert.equal(Number(carbonRow.costUsd.toFixed(2)), 0.78); // scaled proportionally or exact in-range
+    assert.deepEqual(
+      analytics.dailySeries.map((d) => d.dateKey),
+      ['2026-11-30', '2026-12-01']
+    );
+
+    const daily1d = buildAnalyticsSummary([session], new Map([[session.conversationId, session]]), '1d', nowMs);
+    assert.equal(daily1d.dailySeries.some((d) => d.dateKey === '2026-11-20'), false);
+    assert.equal(daily1d.dailySeries.some((d) => d.dateKey === '2026-12-01'), true);
   });
 });

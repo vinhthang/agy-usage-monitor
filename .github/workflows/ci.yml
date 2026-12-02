@@ -38,6 +38,10 @@ jobs:
       - name: Verify committed dist bundles
         run: npm run verify:dist
 
+      - name: Validate plugin manifest & MCP config
+        shell: bash
+        run: node -e "import('node:fs').then(fs=>{const p=JSON.parse(fs.readFileSync('plugin.json','utf8'));if(!p.name||!p.version||!p.displayName)throw new Error('Invalid plugin.json');const m=JSON.parse(fs.readFileSync('mcp_config.json','utf8'));if(!m.mcpServers)throw new Error('Invalid mcp_config.json');if(!fs.existsSync('skills/usage-monitor/SKILL.md'))throw new Error('Missing SKILL.md');})"
+
       - name: Run tests
         env:
           ANTIGRAVITY_GEMINI_DIR: ${{ runner.temp }}/agy-test-gemini

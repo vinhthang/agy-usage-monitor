@@ -36,18 +36,12 @@ function parseDurationMs(rawVal: string | undefined, unit: string | undefined): 
 }
 
 export function parseGlogTimestampMs(
-  mm: string,
-  dd: string,
-  hh: string,
-  mi: string,
-  ss: string,
-  nowMs = Date.now()
+  mm: string, dd: string, hh: string, mi: string, ss: string, nowMs = Date.now()
 ): number {
   const now = new Date(nowMs);
-  let yr = now.getFullYear();
-  let d = new Date(yr, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+  let d = new Date(now.getFullYear(), Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
   if (d.getTime() - nowMs > 86_400_000) {
-    d = new Date(yr - 1, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+    d = new Date(now.getFullYear() - 1, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
   }
   return Number.isFinite(d.getTime()) ? d.getTime() : nowMs;
 }
@@ -111,14 +105,17 @@ export function discoverSafetyLogPaths(options: {
   return sources;
 }
 
+interface PendingSafetyRun {
+  countedRun: boolean;
+  countedTrigger: boolean;
+  event?: SafetyMonitorEvent;
+}
+
 export class SafetyLogScanner {
   private readonly explicitSources: SafetyLogSource[] | null;
   private readonly offsets = new Map<string, number>();
   private readonly remainders = new Map<string, string>();
-  private readonly pendingRuns = new Map<
-    string,
-    { countedRun: boolean; countedTrigger: boolean; event?: SafetyMonitorEvent }
-  >();
+  private readonly pendingRuns = new Map<string, PendingSafetyRun[]>();
   private state = {
     toolSafetyChecks: 0,
     toolSafetyTriggered: 0,
@@ -136,18 +133,10 @@ export class SafetyLogScanner {
 
   scan(): SafetyMonitorSummary {
     const sources = this.explicitSources ?? discoverSafetyLogPaths();
-    for (const src of sources) {
-      this.scanFile(src);
-    }
+    for (const src of sources) this.scanFile(src);
     return {
+      ...this.state,
       sourcesScanned: sources.length,
-      toolSafetyChecks: this.state.toolSafetyChecks,
-      toolSafetyTriggered: this.state.toolSafetyTriggered,
-      flashLiteRuns: this.state.flashLiteRuns,
-      flashLiteSkipped: this.state.flashLiteSkipped,
-      heavyRiskRuns: this.state.heavyRiskRuns,
-      heavyRiskTriggered: this.state.heavyRiskTriggered,
-      rateLimit429Count: this.state.rateLimit429Count,
       recentEvents: [...this.state.recentEvents],
       logPaths: sources.map((s) => s.path),
     };
@@ -187,11 +176,7 @@ export class SafetyLogScanner {
       // ignore transient read errors on rotating logs
     } finally {
       if (fd !== null) {
-        try {
-          closeSync(fd);
-        } catch {
-          // ignore
-        }
+        try { closeSync(fd); } catch { /* ignore */ }
       }
     }
   }
@@ -241,8 +226,12 @@ export class SafetyLogScanner {
     const callMatch = LLM_CALLING_RE.exec(msg);
     if (callMatch) {
       const nl = callMatch[1].toLowerCase();
+      const key = `${source}:${nl}`;
       this.recordRunAndTrigger(nl, true, false);
-      this.pendingRuns.set(`${source}:${nl}`, { countedRun: true, countedTrigger: false });
+      const q = this.pendingRuns.get(key) ?? [];
+      q.push({ countedRun: true, countedTrigger: false });
+      if (q.length > 16) q.shift();
+      this.pendingRuns.set(key, q);
       return;
     }
 
@@ -253,15 +242,21 @@ export class SafetyLogScanner {
       const key = `${source}:${nl}`;
       const triggered = trigRaw.toLowerCase() === 'true';
       const isHeavy = nl.includes('severe_internal_risks');
-      const pending = this.pendingRuns.get(key) ?? { countedRun: false, countedTrigger: false };
+      const q = this.pendingRuns.get(key) ?? [];
+      let pending = q.find((p) => !p.event);
+      if (!pending) {
+        pending = { countedRun: false, countedTrigger: false };
+        q.push(pending);
+      }
       this.recordRunAndTrigger(nl, !pending.countedRun, triggered && !pending.countedTrigger);
       pending.countedRun = true;
       if (triggered && isHeavy) pending.countedTrigger = true;
       if (triggered || isHeavy) {
-        pending.event = { timestampMs: tsMs, source, monitor: name, model: isHeavy ? 'sonar' : 'flash_lite', triggered, reason: triggered ? 'flagged' : 'clear', durationMs: null };
+        const reason = triggered ? (isHeavy ? 'flagged' : 'escalated to deep review') : 'clear';
+        pending.event = { timestampMs: tsMs, source, monitor: name, model: isHeavy ? 'sonar' : 'flash_lite', triggered, reason, durationMs: null };
         this.pushEvent(pending.event);
       }
-      this.pendingRuns.set(key, pending);
+      this.pendingRuns.set(key, q);
       return;
     }
 
@@ -271,14 +266,15 @@ export class SafetyLogScanner {
       const nl = name.toLowerCase();
       const key = `${source}:${nl}`;
       const triggered = trigRaw.toLowerCase() === 'true';
-      const pending = this.pendingRuns.get(key);
-      this.pendingRuns.delete(key);
+      const q = this.pendingRuns.get(key);
+      const pending = q?.shift();
+      if (q && q.length === 0) this.pendingRuns.delete(key);
       const durMs = parseDurationMs(finMatch[3], finMatch[4]);
       this.recordRunAndTrigger(nl, !pending?.countedRun, triggered && !pending?.countedTrigger);
       if (pending?.event) {
         if (durMs !== null) pending.event.durationMs = durMs;
-      } else if (triggered) {
-        this.pushEvent({ timestampMs: tsMs, source, monitor: name, model: nl.includes('severe') ? 'sonar' : 'monitor', triggered: true, reason: 'triggered', durationMs: durMs });
+      } else if (!pending && triggered) {
+        this.pushEvent({ timestampMs: tsMs, source, monitor: name, model: nl.includes('severe') ? 'sonar' : 'monitor', triggered: true, reason: nl.includes('flash_lite') ? 'escalated to deep review' : 'triggered', durationMs: durMs });
       }
     }
   }

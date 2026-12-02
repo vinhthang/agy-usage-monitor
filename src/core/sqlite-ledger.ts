@@ -2,9 +2,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { readTranscriptSteps, resolveSafeTranscriptPath } from './transcript-reader.ts';
 import { summarizeSessionSteps } from './step-metrics.ts';
-import type { ModelIdentity, SessionSummaryRecord } from './types.ts';
+import type { DailyUsageSlice, ModelIdentity, ModelUsageSlice, SessionSummaryRecord } from './types.ts';
 
 interface RawSummaryRow {
   conversation_id: string;
@@ -35,10 +36,13 @@ export interface CachedSessionMetrics {
   latestCacheHitPct: number | null;
   primaryModelId: string;
   primaryModelLabel: string;
+  byModel?: Record<string, ModelUsageSlice>;
+  byDate?: Record<string, DailyUsageSlice>;
+  firstEditContextTokens?: number | null;
 }
 
 interface LedgerCacheFile {
-  version: 3;
+  version: 4;
   sessions: Record<string, CachedSessionMetrics>;
 }
 
@@ -93,14 +97,14 @@ export class SqliteTrajectoryLedger {
     try {
       if (existsSync(this.cachePath)) {
         const parsed = JSON.parse(readFileSync(this.cachePath, 'utf8')) as LedgerCacheFile;
-        if (parsed?.version === 3 && parsed.sessions && typeof parsed.sessions === 'object') {
+        if (parsed?.version === 4 && parsed.sessions && typeof parsed.sessions === 'object') {
           return parsed;
         }
       }
     } catch {
       // Fall back to clean cache
     }
-    return { version: 3, sessions: {} };
+    return { version: 4, sessions: {} };
   }
 
   private getDbStamp(mapSize: number): string | null {
@@ -158,39 +162,39 @@ export class SqliteTrajectoryLedger {
       };
     }
 
+    const runQuery = (target: string): RawSummaryRow[] => {
+      const db = new DatabaseSync(target, { open: true, readOnly: true });
+      try {
+        db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 250;');
+        return db
+          .prepare(
+            `SELECT cs.conversation_id, cs.title, cs.step_count, cs.last_modified_time,
+              cs.workspace_uris, cs.status, cs.agent_name, cs.parent_conversation_id,
+              cs.nesting_depth, cs.last_user_input_time, cp.parent_id AS mapped_parent_id
+            FROM conversation_summaries cs
+            LEFT JOIN conversation_parents cp ON cp.conversation_id = cs.conversation_id
+            ORDER BY cs.last_modified_time DESC LIMIT 500`
+          )
+          .all() as unknown as RawSummaryRow[];
+      } finally {
+        try {
+          db.close();
+        } catch {
+          // ignore close errors on read-only handle
+        }
+      }
+    };
+
     let rows: RawSummaryRow[] = [];
-    let db: DatabaseSync | null = null;
     try {
-      db = new DatabaseSync(this.dbPath, { open: true, readOnly: true });
-      db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 250;');
-      const stmt = db.prepare(`
-        SELECT
-          cs.conversation_id,
-          cs.title,
-          cs.step_count,
-          cs.last_modified_time,
-          cs.workspace_uris,
-          cs.status,
-          cs.agent_name,
-          cs.parent_conversation_id,
-          cs.nesting_depth,
-          cs.last_user_input_time,
-          cp.parent_id AS mapped_parent_id
-        FROM conversation_summaries cs
-        LEFT JOIN conversation_parents cp
-          ON cp.conversation_id = cs.conversation_id
-        ORDER BY cs.last_modified_time DESC
-        LIMIT 500
-      `);
-      rows = stmt.all() as unknown as RawSummaryRow[];
+      try {
+        rows = runQuery(this.dbPath);
+      } catch {
+        // Fallback when WAL-mode DB lacks -shm/-wal in a read-only directory
+        rows = runQuery(`${pathToFileURL(this.dbPath).href}?mode=ro&immutable=1`);
+      }
     } catch {
       return { sqliteConnected: false, roots: [], allById, childrenByParent };
-    } finally {
-      try {
-        db?.close();
-      } catch {
-        // ignore close errors on read-only handle
-      }
     }
 
     let cacheDirty = false;
@@ -255,6 +259,9 @@ export class SqliteTrajectoryLedger {
         latestCacheHitPct: cached?.latestCacheHitPct ?? null,
         primaryModelId: cached?.primaryModelId ?? 'unknown',
         primaryModelLabel: cached?.primaryModelLabel ?? 'Unknown',
+        ...(cached?.byModel ? { byModel: cached.byModel } : {}),
+        ...(cached?.byDate ? { byDate: cached.byDate } : {}),
+        ...(cached?.firstEditContextTokens !== undefined ? { firstEditContextTokens: cached.firstEditContextTokens } : {}),
       };
 
       allById.set(id, rec);

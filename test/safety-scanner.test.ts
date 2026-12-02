@@ -129,4 +129,33 @@ describe('safety-scanner cross-platform discovery & incremental parsing', () => 
     assert.equal(parsed.getMonth(), 11);
     assert.equal(parsed.getDate(), 31);
   });
+
+  it('handles overlapping concurrent sir_flash_lite runs via FIFO queue without duplicate events and marks flash-lite triggers as escalated', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-safety-fifo-'));
+    try {
+      const logPath = join(dir, 'language_server.log');
+      writeFileSync(
+        logPath,
+        [
+          'I1201 09:40:00.000000 1002 eval.go:100] LLM Monitor sir_flash_lite: Calling LLM (model: flash_lite)',
+          'I1201 09:40:00.025000 1002 eval.go:150] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true',
+          'I1201 09:40:00.030000 1002 eval.go:100] LLM Monitor sir_flash_lite: Calling LLM (model: flash_lite)',
+          'I1201 09:40:00.038000 1001 runner.go:961] Monitor sir_flash_lite FINISHED: triggered=true, duration=38ms',
+          'I1201 09:40:00.055000 1002 eval.go:150] LLM Monitor sir_flash_lite: Evaluation complete. Triggered: false',
+          'I1201 09:40:00.059000 1001 runner.go:961] Monitor sir_flash_lite FINISHED: triggered=false, duration=29ms',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const scanner = new SafetyLogScanner({ sources: [{ path: logPath, source: 'desktop' }] });
+      const res = scanner.scan();
+      assert.equal(res.flashLiteRuns, 2);
+      assert.equal(res.recentEvents.length, 1);
+      assert.equal(res.recentEvents[0].durationMs, 38);
+      assert.equal(res.recentEvents[0].reason, 'escalated to deep review');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

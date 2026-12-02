@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { DashboardSnapshot, SessionSummaryRecord } from '../src/core/types.ts';
 import {
   fmtDurationSec,
@@ -265,6 +267,15 @@ function makeSnapshot(): DashboardSnapshot {
           durationMs: 2.1,
         },
         {
+          timestampMs: Date.now() - 25_000,
+          source: 'desktop',
+          monitor: 'sir_flash_lite',
+          model: 'flash_lite',
+          triggered: true,
+          reason: 'escalated to deep review',
+          durationMs: 35,
+        },
+        {
           timestampMs: Date.now() - 20_000,
           source: 'desktop',
           monitor: 'severe_internal_risks_agy',
@@ -282,6 +293,9 @@ function makeSnapshot(): DashboardSnapshot {
 describe('UI copy polish & session modal filtering', () => {
   it('formats anomaly flags, pace badges, and safety monitor names cleanly', () => {
     assert.equal(formatAnomalyLabel('low_cache'), 'Low Cache');
+    assert.equal(formatAnomalyLabel('cache_ttl_expired'), 'TTL Expired');
+    assert.equal(formatAnomalyLabel('model_switch_miss'), 'Model Switch');
+    assert.equal(formatAnomalyLabel('post_compact_rebuild'), 'Post-Compact');
     assert.equal(formatAnomalyLabel('slow_ttft'), 'Slow TTFT');
     assert.equal(formatAnomalyLabel('context_spike'), 'Context Spike');
     assert.equal(formatAnomalyLabel('compaction'), 'Compacted');
@@ -334,6 +348,10 @@ describe('UI copy polish & session modal filtering', () => {
 
     const stepsHtml = renderSteps(snap, st);
     assert.ok(stepsHtml.includes('Low Cache'));
+    assert.ok(stepsHtml.includes('data-step-filter="cache_ttl_expired"'));
+    assert.ok(stepsHtml.includes('TTL Expired'));
+    assert.ok(stepsHtml.includes('Model Switch'));
+    assert.ok(stepsHtml.includes('Post-Compact'));
     assert.ok(stepsHtml.includes('Slow TTFT'));
     assert.ok(stepsHtml.includes('Context Spike'));
     assert.ok(stepsHtml.includes('Compacted'));
@@ -343,6 +361,9 @@ describe('UI copy polish & session modal filtering', () => {
     const safetyHtml = renderSafety(snap);
     assert.ok(safetyHtml.includes('Tool Safety Gate'));
     assert.ok(safetyHtml.includes('Deep Risk Review'));
+    assert.ok(safetyHtml.includes('<span class="badge bad">Blocked</span>'));
+    assert.ok(safetyHtml.includes('<span class="badge warn">Escalated</span>'));
+    assert.ok(safetyHtml.includes('<span class="badge ok">Clear</span>'));
     assert.equal(safetyHtml.includes('PRAGMA query_only'), false);
     assert.equal(safetyHtml.includes('heavy trig'), false);
   });
@@ -353,5 +374,67 @@ describe('UI copy polish & session modal filtering', () => {
     assert.equal(filterSessionsForModal(snap.sessions, 'billing-svc').length, 1);
     assert.equal(filterSessionsForModal(snap.sessions, 'opus').length, 1);
     assert.equal(filterSessionsForModal(snap.sessions, 'CONV-5678').length, 1);
+  });
+
+  it('renders Context X-Ray, Cache TTL, /compact advice, Quota Runway, and Stale badge cleanly', () => {
+    const snap = makeSnapshot();
+    snap.quotaStale = true;
+    snap.quotaPools[0].staleAgeSeconds = 180;
+    snap.quotaPools[0].burnRatePctPerHour = 30;
+    snap.quotaPools[0].exhaustsInSeconds = 2400;
+    snap.contextInsights = {
+      latestContextTokens: 240_000,
+      windowLimitTokens: 1_000_000,
+      longContextCliffTokens: 200_000,
+      compactionThresholdTokens: 512_000,
+      inLongContextTier: true,
+      cacheTtl: {
+        modelId: 'gemini-4-neon-high',
+        modelLabel: 'Gemini 4 Neon (High)',
+        ttlSeconds: 180,
+        elapsedSeconds: 45,
+        remainingSeconds: 135,
+        state: 'hot',
+      },
+      buckets: [
+        { id: 'system_schemas', label: 'System, Rules & Tools', tokens: 30_000, pct: 12.5 },
+        { id: 'tool_outputs', label: 'Tool & File Outputs', tokens: 120_000, pct: 50.0 },
+        { id: 'assistant_thinking', label: 'Assistant & Thinking', tokens: 50_000, pct: 20.8 },
+        { id: 'subagent_msgs', label: 'Subagents & Swarm', tokens: 10_000, pct: 4.2 },
+        { id: 'user_prompts', label: 'User Prompts', tokens: 30_000, pct: 12.5 },
+      ],
+      compaction: {
+        recommended: true,
+        reason: 'In >200k tier (2x rate) · break-even 3 turns',
+        breakEvenTurns: 3,
+        estimatedRebuildCostUsd: 0.1,
+        projectedSavedPerTurnUsd: 0.04,
+      },
+    };
+
+    const html = renderOverview(snap);
+    assert.ok(html.includes('Stale'));
+    assert.ok(html.includes('Depletes ~40m'));
+    assert.ok(html.includes('Tool &amp; File Outputs'));
+    assert.ok(html.includes('Cache Hot'));
+    assert.ok(html.includes('break-even 3 turns'));
+    assert.ok(html.includes('200k'));
+    assert.ok(html.includes('Auto-Compact'));
+  });
+
+  it('keeps every TypeScript source module under src/ strictly below 300 lines', () => {
+    const srcRoot = join(process.cwd(), 'src');
+    const stack = [srcRoot];
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) stack.push(full);
+        else if (entry.name.endsWith('.ts')) {
+          const lines = readFileSync(full, 'utf8').split('\n').length;
+          assert.ok(lines < 300, `${full} has ${lines} lines (must be < 300)`);
+        }
+      }
+    }
   });
 });

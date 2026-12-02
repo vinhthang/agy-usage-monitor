@@ -1,10 +1,26 @@
-import { estimateStepCostUsd, resolveModelIdentity } from './pricing.ts';
+import { classifyColdCacheFlag, estimateStepCostUsd, getModelCacheTtlSeconds, resolveModelIdentity } from './pricing.ts';
+export { classifyColdCacheFlag, getModelCacheTtlSeconds };
 import type {
   AgentDescriptor,
   AnomalyFlag,
+  DailyUsageSlice,
   ModelIdentity,
+  ModelUsageSlice,
   StepMetricsRow,
 } from './types.ts';
+
+const EDIT_TOOL_NAMES = new Set([
+  'edit_file',
+  'write_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+]);
+
+export function toLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 export interface RawTrajectoryStep {
   type?: string;
@@ -59,6 +75,9 @@ export function extractTrajectoryStepMetrics(
 ): StepMetricsRow[] {
   const rows: StepMetricsRow[] = [];
   let prevContextTokens = 0;
+  let prevFinishedAtMs = 0;
+  let prevModelId = '';
+  let prevCompacted = false;
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
@@ -100,15 +119,27 @@ export function extractTrajectoryStepMetrics(
       .map((tc) => String(tc?.name || tc?.toolName || '').trim())
       .filter(Boolean);
 
+    const isCompacted = prevContextTokens >= 80_000 && contextTokens <= prevContextTokens * 0.55;
     const anomalies: AnomalyFlag[] = [];
-    if (contextTokens >= 20_000 && cacheHitPct < 20) anomalies.push('low_cache');
+    if (contextTokens >= 20_000 && cacheHitPct < 20) {
+      anomalies.push('low_cache');
+      const coldCause = classifyColdCacheFlag({
+        prevFinishedAtMs,
+        currCreatedAtMs: createdAtMs,
+        prevModelId,
+        currModelId: identity.modelId,
+        prevCompacted,
+      });
+      if (coldCause) anomalies.push(coldCause);
+    }
     if (ttftMs !== null && ttftMs >= 10_000) anomalies.push('slow_ttft');
     if (contextTokens >= 150_000) anomalies.push('context_spike');
-    if (prevContextTokens >= 80_000 && contextTokens <= prevContextTokens * 0.55) {
-      anomalies.push('compaction');
-    }
+    if (isCompacted) anomalies.push('compaction');
 
     prevContextTokens = contextTokens;
+    prevFinishedAtMs = finishedMs > 0 ? finishedMs : createdAtMs;
+    prevModelId = identity.modelId;
+    prevCompacted = isCompacted;
 
     rows.push({
       stepKey: `${agent.id}:${i}`,
@@ -119,6 +150,7 @@ export function extractTrajectoryStepMetrics(
       type: String(step.type || 'PLANNER_RESPONSE'),
       status: String(step.status || 'DONE'),
       createdAtMs,
+      ...(finishedMs > 0 ? { finishedAtMs: finishedMs } : {}),
       modelId: identity.modelId,
       modelLabel: identity.label,
       uncachedInputTokens,
@@ -153,33 +185,59 @@ export interface SessionStepSummary {
   latestCacheHitPct: number | null;
   primaryModelId: string;
   primaryModelLabel: string;
+  byModel: Record<string, ModelUsageSlice>;
+  byDate: Record<string, DailyUsageSlice>;
+  firstEditContextTokens: number | null;
+}
+
+function addTokenSlice<T extends { uncachedInputTokens: number; cacheReadTokens: number; outputTokens: number; costUsd: number }>(
+  target: T,
+  row: StepMetricsRow,
+  stepCost: number
+): T {
+  target.uncachedInputTokens += row.uncachedInputTokens;
+  target.cacheReadTokens += row.cacheReadTokens;
+  target.outputTokens += row.outputTokens;
+  target.costUsd += stepCost;
+  return target;
 }
 
 export function summarizeSessionSteps(rows: StepMetricsRow[]): SessionStepSummary {
-  let totalUncachedInputTokens = 0;
-  let totalCacheReadTokens = 0;
-  let totalOutputTokens = 0;
-  let totalThinkingTokens = 0;
-  let totalCostUsd = 0;
-  let totalCacheSavedUsd = 0;
-  let hasCost = false;
-
-  let weightedTokens = 0;
-  let weightedGenSec = 0;
-  let ttftSum = 0;
-  let ttftCount = 0;
+  let totalUncachedInputTokens = 0, totalCacheReadTokens = 0, totalOutputTokens = 0, totalThinkingTokens = 0;
+  let totalCostUsd = 0, totalCacheSavedUsd = 0, hasCost = false;
+  let weightedTokens = 0, weightedGenSec = 0, ttftSum = 0, ttftCount = 0;
+  let firstEditContextTokens: number | null = null;
   const modelCounts = new Map<string, { count: number; label: string }>();
+  const byModel: Record<string, ModelUsageSlice> = {};
+  const byDate: Record<string, DailyUsageSlice> = {};
 
   for (const r of rows) {
     totalUncachedInputTokens += r.uncachedInputTokens;
     totalCacheReadTokens += r.cacheReadTokens;
     totalOutputTokens += r.outputTokens;
     totalThinkingTokens += r.thinkingTokens;
-
+    if (firstEditContextTokens === null && r.toolNames.some((t) => EDIT_TOOL_NAMES.has(t))) {
+      firstEditContextTokens = r.contextTokens;
+    }
+    const stepCost = r.cost?.totalUsd ?? 0;
     if (r.cost) {
-      totalCostUsd += r.cost.totalUsd;
+      totalCostUsd += stepCost;
       totalCacheSavedUsd += r.cost.cacheSavedUsd;
       hasCost = true;
+    }
+    const mKey = r.modelId || 'unknown';
+    const mSlice = byModel[mKey] ?? (byModel[mKey] = {
+      modelId: mKey, label: r.modelLabel || mKey,
+      uncachedInputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0, steps: 0,
+    });
+    addTokenSlice(mSlice, r, stepCost).steps += 1;
+
+    if (r.createdAtMs > 0) {
+      const dk = toLocalDateKey(r.createdAtMs);
+      const dSlice = byDate[dk] ?? (byDate[dk] = {
+        dateKey: dk, uncachedInputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0,
+      });
+      addTokenSlice(dSlice, r, stepCost);
     }
     if (!r.anomalies.includes('compaction') && r.genDurationMs && r.genDurationMs >= 50 && r.outputTokens > 0) {
       weightedTokens += r.outputTokens;
@@ -221,5 +279,8 @@ export function summarizeSessionSteps(rows: StepMetricsRow[]): SessionStepSummar
     latestCacheHitPct: latest ? latest.cacheHitPct : null,
     primaryModelId,
     primaryModelLabel,
+    byModel,
+    byDate,
+    firstEditContextTokens,
   };
 }

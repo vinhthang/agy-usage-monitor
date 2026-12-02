@@ -47,6 +47,7 @@ const server = new McpStdioServer({
     const snap = await aggregator.getSnapshot(query);
     return exportSessionMarkdown(snap);
   },
+  exportHandoff: async (query) => aggregator.exportHandoff(query),
 });
 
 server.attach(process.stdin, process.stdout);
