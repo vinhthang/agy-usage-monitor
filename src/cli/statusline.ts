@@ -77,28 +77,33 @@ export function getStatusLineConfigSnippet(scriptPath?: string) {
 
 function pickQuotaBuckets(
   entries: Array<[string, NonNullable<CliStatusLinePayload['quota']>[string]]>
-): { min5hPct: number | null; min5hResetSec: number | null; minWkPct: number | null; minOtherPct: number | null } {
+): { min5hPct: number | null; min5hResetSec: number | null; minWkPct: number | null; minWkResetSec: number | null; minOtherPct: number | null } {
   let min5hPct: number | null = null;
   let min5hResetSec: number | null = null;
   let minWkPct: number | null = null;
+  let minWkResetSec: number | null = null;
   let minOtherPct: number | null = null;
 
   for (const [key, q] of entries) {
     if (!q || q.disabled || typeof q.remaining_fraction !== 'number' || !Number.isFinite(q.remaining_fraction)) continue;
     const pct = Math.round(Math.max(0, Math.min(1, q.remaining_fraction)) * 100);
     const kl = key.toLowerCase();
-    if (kl.includes('weekly') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds > 18_000)) {
-      if (minWkPct === null || pct < minWkPct) minWkPct = pct;
-    } else if (kl.includes('5h') || (typeof q.reset_in_seconds === 'number' && q.reset_in_seconds <= 18_000)) {
+    const resetSec = typeof q.reset_in_seconds === 'number' && Number.isFinite(q.reset_in_seconds) ? q.reset_in_seconds : null;
+    if (kl.includes('weekly') || (resetSec !== null && resetSec > 18_000)) {
+      if (minWkPct === null || pct < minWkPct) {
+        minWkPct = pct;
+        minWkResetSec = resetSec;
+      }
+    } else if (kl.includes('5h') || (resetSec !== null && resetSec <= 18_000)) {
       if (min5hPct === null || pct < min5hPct) {
         min5hPct = pct;
-        min5hResetSec = typeof q.reset_in_seconds === 'number' && Number.isFinite(q.reset_in_seconds) ? q.reset_in_seconds : null;
+        min5hResetSec = resetSec;
       }
     } else if (minOtherPct === null || pct < minOtherPct) {
       minOtherPct = pct;
     }
   }
-  return { min5hPct, min5hResetSec, minWkPct, minOtherPct };
+  return { min5hPct, min5hResetSec, minWkPct, minWkResetSec, minOtherPct };
 }
 
 export function formatCliStatusLine(
@@ -132,13 +137,16 @@ export function formatCliStatusLine(
     const activeFam = detectQuotaFamily(`${payload.model?.id || ''} ${payload.model?.display_name || ''}`);
     const matched = activeFam === 'unknown' ? [] : allEntries.filter(([k]) => detectQuotaFamily(k) === activeFam);
     const primaryEntries = matched.length > 0 ? matched : allEntries;
-    const { min5hPct, min5hResetSec, minWkPct, minOtherPct } = pickQuotaBuckets(primaryEntries);
+    const { min5hPct, min5hResetSec, minWkPct, minWkResetSec, minOtherPct } = pickQuotaBuckets(primaryEntries);
 
     if (min5hPct !== null) {
       const lbl = min5hResetSec !== null ? fmtDurationSec(min5hResetSec) : '5h';
       parts.push(`${colorForRemainingPct(min5hPct)}${lbl} ${min5hPct}%${ANSI_RESET}`);
     }
-    if (minWkPct !== null) parts.push(`${colorForRemainingPct(minWkPct)}wk ${minWkPct}%${ANSI_RESET}`);
+    if (minWkPct !== null) {
+      const wkLbl = minWkResetSec !== null ? fmtDurationSec(minWkResetSec) : 'wk';
+      parts.push(`${colorForRemainingPct(minWkPct)}${wkLbl} ${minWkPct}%${ANSI_RESET}`);
+    }
     if (min5hPct === null && minWkPct === null && minOtherPct !== null) {
       parts.push(`${colorForRemainingPct(minOtherPct)}quota ${minOtherPct}%${ANSI_RESET}`);
     }

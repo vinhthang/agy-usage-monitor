@@ -115,7 +115,10 @@ export function formatToolSummaryText(snapshot: DashboardSnapshot): string {
                 winParts.push(`${winLabel} ${q.fiveHour.remainingPct}%`);
               }
             }
-            if (q.weekly) winParts.push(`Wk ${q.weekly.remainingPct}%`);
+            if (q.weekly) {
+              const wkLabel = q.weekly.resetInSeconds !== null ? fmtDurationSec(q.weekly.resetInSeconds) : 'Wk';
+              winParts.push(`${wkLabel} ${q.weekly.remainingPct}%`);
+            }
             return `${q.label}: ${winParts.length ? winParts.join(' / ') : `${q.remainingPct}%`}`;
           })
           .join(', ')

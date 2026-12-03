@@ -11,7 +11,7 @@ Clean-room, MIT-licensed, strictly **read-only** telemetry monitor and MCP App (
 ## Highlights
 
 - **Native MCP App (`postMessage`, zero open ports)**: Renders inside Antigravity's Right Auxiliary Pane (`aux_pane`), Left Sidebar (`global`), and **Antigravity Remote Web** directly over MCP App RPC — zero localhost HTTP/CORS servers and zero `--remote-debugging-port` Electron CDP injection.
-- **Live Topbar & Sidebar Quota Capsule**: Dynamically updates the tool and entrypoint title via `notifications/tools/list_changed` (e.g., `Usage Monitor · 4h 15m 92% · Wk 50%`), replacing static `5h` labels with a live rolling reset countdown alongside the weekly limit.
+- **Live Topbar & Sidebar Quota Capsule**: Dynamically updates the tool and entrypoint title via `notifications/tools/list_changed` (e.g., `Usage Monitor · 4h 15m 92% · 3d 2h 50%`), replacing static `5h` and `Wk` labels with live rolling reset countdowns.
 - **Dual-Window Quota Pacing, Burn Runway & Offline Cache (`RetrieveUserQuotaSummary`)**: Tracks both the rolling **5-Hour Limit** and **Weekly Limit** across **Gemini 4** (`Neon`, `Carbon`, `Hydrogen`, `Orchestrator`) and **Claude & GPT** pools, complete with linear **even-pace target ticks**, rolling **burn-rate runway (`Depletes ~...`)**, paused-when-weekly-exhausted detection, proto3 zero-fraction handling, and stale offline cache fallback (`quota-cache.json`) when the Language Server is unreachable.
 - **Context X-Ray, Cache TTL Countdown & `/compact` Advisor**: Breaks active context into 5 composition buckets (`System, Rules & Tools`, `Tool & File Outputs`, `Assistant & Thinking`, `Subagents & Swarm`, `User Prompts`) with **`200k` long-context tier** & **Auto-Compact** watermark ticks, live per-model **KV-Cache TTL countdown** (`90s` Carbon, `120s` Opus, `180s` Neon/Hydrogen), deterministic **`/compact` break-even turn calculator**, and 1-click **Copy Handoff** (`app_export_handoff`).
 - **Instant Session Switcher (`Ctrl+K` / `⌘K`)**: Fuzzy-search across recent root conversations and auto-follow the latest running session without leaving the dashboard.
@@ -34,7 +34,7 @@ Clean-room, MIT-licensed, strictly **read-only** telemetry monitor and MCP App (
 ## Dashboard Walkthrough
 
 1. **Overview**
-   - **6-Card Bento Summary**: `Output Speed` (`tok/s`), `Avg TTFT` (`ms`), `Active Context` & `Cache hit %`, `Quota Remaining` (`4h 15m 92% · Wk 50%`), `Session Tokens` (`Out · Think`), and `Est. API Cost`.
+   - **6-Card Bento Summary**: `Output Speed` (`tok/s`), `Avg TTFT` (`ms`), `Active Context` & `Cache hit %`, `Quota Remaining` (`4h 15m 92% · 3d 2h 50%`), `Session Tokens` (`Out · Think`), and `Est. API Cost`.
    - **Model Quota Pools**: Per-window progress bars (`5-Hour Limit` + `Weekly Limit`) with linear pace badges (`Under pace`, `On pace`, `Burning fast`) and vertical target ticks.
    - **Context Cache & Session Agents**: Visual Cached-vs-Uncached input bar plus Main + Subagent/Swarm roster filterable from the topbar.
 2. **Steps**
@@ -70,7 +70,7 @@ Enable **AGY Usage Monitor** in Antigravity's Plugins Manager (`Extensions / Plu
 
 ### Opt-In `agy` CLI Statusline
 
-To inspect your live statusline capsule (`● working · Gemini 4 Neon (High) · ctx 42% · 4h 15m 92% · wk 50% · $0.123`) in the terminal `agy` CLI without any automatic config mutation, print the ready-to-paste snippet:
+To inspect your live statusline capsule (`● working · Gemini 4 Neon (High) · ctx 42% · 4h 15m 92% · 3d 2h 50% · $0.123`) in the terminal `agy` CLI without any automatic config mutation, print the ready-to-paste snippet:
 
 ```bash
 node ~/.gemini/config/plugins/agy-usage-monitor/dist/cli-statusline.mjs --print-config

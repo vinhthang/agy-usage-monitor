@@ -108,6 +108,7 @@ export interface QuotaHeadline {
   poolLabel: string;
   fiveHourLabel: string;
   fiveHourPct: number | null;
+  weeklyLabel: string;
   weeklyPct: number | null;
 }
 
@@ -123,7 +124,7 @@ export function formatQuotaHeadline(
     pools[0];
 
   if (!target) {
-    return { text: '', poolLabel: 'LS offline', fiveHourLabel: '5h', fiveHourPct: null, weeklyPct: null };
+    return { text: '', poolLabel: 'LS offline', fiveHourLabel: '5h', fiveHourPct: null, weeklyLabel: 'Wk', weeklyPct: null };
   }
 
   const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
@@ -132,9 +133,13 @@ export function formatQuotaHeadline(
       ? fmtDurationSec(target.fiveHour.resetInSeconds)
       : '5h';
   const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
+  const weeklyLabel =
+    target.weekly && !target.weekly.disabled && target.weekly.resetInSeconds !== null
+      ? fmtDurationSec(target.weekly.resetInSeconds)
+      : 'Wk';
   const parts: string[] = [];
   if (fiveHourPct !== null) parts.push(`${fiveHourLabel} ${fiveHourPct}%`);
-  if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
+  if (weeklyPct !== null) parts.push(`${weeklyLabel} ${weeklyPct}%`);
   if (parts.length === 0 && target.buckets.length === 0) {
     parts.push(`${Math.round(target.remainingPct)}%`);
   }
@@ -144,6 +149,7 @@ export function formatQuotaHeadline(
     poolLabel: target.label,
     fiveHourLabel,
     fiveHourPct,
+    weeklyLabel,
     weeklyPct,
   };
 }

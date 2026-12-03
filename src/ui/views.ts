@@ -60,7 +60,7 @@ export function renderBrandQuotaPills(snap: DashboardSnapshot): string {
     const cls = pct <= 15 ? 'bad' : pct <= 35 ? 'warn' : 'ok';
     return `<span class="badge ${cls}">${esc(label)} ${pct}%</span>`;
   };
-  const pills = `${pill(h.fiveHourLabel, h.fiveHourPct)}${pill('Wk', h.weeklyPct)}`;
+  const pills = `${pill(h.fiveHourLabel, h.fiveHourPct)}${pill(h.weeklyLabel, h.weeklyPct)}`;
   return pills || `<span class="badge">${esc(h.text)}</span>`;
 }
 
@@ -70,7 +70,11 @@ export function renderOverview(snap: DashboardSnapshot): string {
   const exhaustedOther = snap.quotaPools.find(
     (q) => q.label !== headline.poolLabel && q.remainingPct <= 0
   );
-  const quotaSub = exhaustedOther ? `${headline.poolLabel} · ${exhaustedOther.label}: Wk 0%` : headline.poolLabel;
+  const otherWk =
+    exhaustedOther?.weekly?.resetInSeconds !== null && exhaustedOther?.weekly?.resetInSeconds !== undefined
+      ? fmtDurationSec(exhaustedOther.weekly.resetInSeconds)
+      : 'Wk';
+  const quotaSub = exhaustedOther ? `${headline.poolLabel} · ${exhaustedOther.label}: ${otherWk} 0%` : headline.poolLabel;
   const totTok = s ? s.totalUncachedInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
   const ctxCached = s?.latestCacheHitPct ?? 0;
   const ctxUncached = s && s.latestContextTokens > 0 && s.latestCacheHitPct !== null

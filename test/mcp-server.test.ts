@@ -197,10 +197,10 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
 
       const handoffRes = byId(8)?.result as { structuredContent: { markdown: string } };
       assert.equal(handoffRes.structuredContent.markdown, '# Handoff Brief');
-      assert.equal(openTool.title, 'Usage Monitor · 30m 92% · Wk 50%');
+      assert.equal(openTool.title, 'Usage Monitor · 30m 92% · 2d 2h 50%');
       const entrypoints = (openTool._meta?.['com.google.antigravity/ui'] as { entrypoints: Array<{ title: string }> }).entrypoints;
-      assert.equal(entrypoints[0].title, 'Usage Monitor · 30m 92% · Wk 50%');
-      assert.equal(entrypoints[1].title, 'Usage Monitor · 30m 92% · Wk 50%');
+      assert.equal(entrypoints[0].title, 'Usage Monitor · 30m 92% · 2d 2h 50%');
+      assert.equal(entrypoints[1].title, 'Usage Monitor · 30m 92% · 2d 2h 50%');
       assert.equal((openTool._meta?.ui as { resourceUri: string }).resourceUri, 'ui://agy-usage-monitor/app.html');
       assert.deepEqual(
         (pollTool._meta?.ui as { visibility: string[] }).visibility,
@@ -213,11 +213,12 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
       ]);
       assert.equal((badReplies[0].error as { code: number }).code, -32602);
 
-      // Verify notifications/tools/list_changed fires when quota percentages change
+      // Verify notifications/tools/list_changed fires when quota percentages or weekly countdown change
       currentPools = [
         {
           ...fakeSnapshot.quotaPools[0],
           fiveHour: { ...fakeSnapshot.quotaPools[0].fiveHour!, remainingPct: 88.4 },
+          weekly: { ...fakeSnapshot.quotaPools[0].weekly!, resetInSeconds: 266400 },
         },
       ];
       const input = new PassThrough();
@@ -239,6 +240,12 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
         input.end();
       });
       assert.ok(emitted.some((m) => m.method === 'notifications/tools/list_changed'));
+
+      const postChangeReplies = await sendJsonRpcLines(server, [
+        { jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} },
+      ]);
+      const postTools = (postChangeReplies[0].result as { tools: Array<{ name: string; title?: string }> }).tools;
+      assert.equal(postTools.find((t) => t.name === 'open_usage_monitor')?.title, 'Usage Monitor · 30m 88% · 3d 2h 50%');
 
       const resRead = byId(4)?.result as { contents: Array<{ mimeType: string; text: string }> };
       assert.equal(resRead.contents[0].mimeType, 'text/html;profile=mcp-app');

@@ -32,14 +32,15 @@ function formatQuotaHeadline(pools, preferredModelId) {
   const wantsClaude = lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("gpt");
   const target = (wantsClaude ? pools.find((p) => p.poolId === "claude-gpt") : pools.find((p) => p.poolId === "gemini-4")) || pools.find((p) => p.fiveHour || p.weekly) || pools[0];
   if (!target) {
-    return { text: "", poolLabel: "LS offline", fiveHourLabel: "5h", fiveHourPct: null, weeklyPct: null };
+    return { text: "", poolLabel: "LS offline", fiveHourLabel: "5h", fiveHourPct: null, weeklyLabel: "Wk", weeklyPct: null };
   }
   const fiveHourPct = target.fiveHour && !target.fiveHour.disabled ? Math.round(target.fiveHour.remainingPct) : null;
   const fiveHourLabel = target.fiveHour && !target.fiveHour.disabled && target.fiveHour.resetInSeconds !== null ? fmtDurationSec(target.fiveHour.resetInSeconds) : "5h";
   const weeklyPct = target.weekly && !target.weekly.disabled ? Math.round(target.weekly.remainingPct) : null;
+  const weeklyLabel = target.weekly && !target.weekly.disabled && target.weekly.resetInSeconds !== null ? fmtDurationSec(target.weekly.resetInSeconds) : "Wk";
   const parts = [];
   if (fiveHourPct !== null) parts.push(`${fiveHourLabel} ${fiveHourPct}%`);
-  if (weeklyPct !== null) parts.push(`Wk ${weeklyPct}%`);
+  if (weeklyPct !== null) parts.push(`${weeklyLabel} ${weeklyPct}%`);
   if (parts.length === 0 && target.buckets.length === 0) {
     parts.push(`${Math.round(target.remainingPct)}%`);
   }
@@ -48,6 +49,7 @@ function formatQuotaHeadline(pools, preferredModelId) {
     poolLabel: target.label,
     fiveHourLabel,
     fiveHourPct,
+    weeklyLabel,
     weeklyPct
   };
 }
@@ -2228,7 +2230,10 @@ function formatToolSummaryText(snapshot) {
         winParts.push(`${winLabel} ${q.fiveHour.remainingPct}%`);
       }
     }
-    if (q.weekly) winParts.push(`Wk ${q.weekly.remainingPct}%`);
+    if (q.weekly) {
+      const wkLabel = q.weekly.resetInSeconds !== null ? fmtDurationSec(q.weekly.resetInSeconds) : "Wk";
+      winParts.push(`${wkLabel} ${q.weekly.remainingPct}%`);
+    }
     return `${q.label}: ${winParts.length ? winParts.join(" / ") : `${q.remainingPct}%`}`;
   }).join(", ") : "Unavailable";
   if (!s) {
@@ -2264,7 +2269,7 @@ var McpStdioServer = class {
     }
     return readFileSync5(htmlPath, "utf8");
   }
-  maybeNotifyTitleChanged(pools) {
+  notifyQuotaPools(pools) {
     const nextTitle = formatDynamicMonitorTitle(pools);
     if (this.lastEmittedTitle === null) {
       this.lastEmittedTitle = nextTitle;
@@ -2351,7 +2356,7 @@ var McpStdioServer = class {
             conversationId: args.conversationId,
             range: args.range
           });
-          this.maybeNotifyTitleChanged(snapshot.quotaPools);
+          this.notifyQuotaPools(snapshot.quotaPools);
           return ok({
             content: [{ type: "text", text: formatToolSummaryText(snapshot) }],
             structuredContent: { ...snapshot, initialTab: args.tab || "overview" }
@@ -2363,7 +2368,7 @@ var McpStdioServer = class {
             range: args.range,
             agentFilter: args.agentFilter
           });
-          this.maybeNotifyTitleChanged(snapshot.quotaPools);
+          this.notifyQuotaPools(snapshot.quotaPools);
           return ok({ content: [{ type: "text", text: "ok" }], structuredContent: snapshot });
         }
         if (name === "app_export_markdown") {
@@ -2470,3 +2475,6 @@ var server = new McpStdioServer({
   exportHandoff: async (query) => aggregator.exportHandoff(query)
 });
 server.attach(process.stdin, process.stdout);
+setInterval(() => {
+  void getQuickQuotaPools().then((pools) => server.notifyQuotaPools(pools));
+}, 6e4).unref();

@@ -64,7 +64,7 @@ export class McpStdioServer {
     return readFileSync(htmlPath, 'utf8');
   }
 
-  private maybeNotifyTitleChanged(pools: QuotaPoolSummary[]): void {
+  notifyQuotaPools(pools: QuotaPoolSummary[]): void {
     const nextTitle = formatDynamicMonitorTitle(pools);
     if (this.lastEmittedTitle === null) {
       this.lastEmittedTitle = nextTitle;
@@ -171,7 +171,7 @@ export class McpStdioServer {
             conversationId: args.conversationId,
             range: args.range,
           });
-          this.maybeNotifyTitleChanged(snapshot.quotaPools);
+          this.notifyQuotaPools(snapshot.quotaPools);
           return ok({
             content: [{ type: 'text', text: formatToolSummaryText(snapshot) }],
             structuredContent: { ...snapshot, initialTab: args.tab || 'overview' },
@@ -184,7 +184,7 @@ export class McpStdioServer {
             range: args.range,
             agentFilter: args.agentFilter,
           });
-          this.maybeNotifyTitleChanged(snapshot.quotaPools);
+          this.notifyQuotaPools(snapshot.quotaPools);
           return ok({ content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot });
         }
 

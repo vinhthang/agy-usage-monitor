@@ -29,7 +29,7 @@ describe('cli-statusline formatter & --print-config', () => {
     assert.ok(plain.includes('Gemini 4 Neon (High)'));
     assert.ok(plain.includes('42%'));
     assert.ok(plain.includes('4h 15m 92%'));
-    assert.ok(plain.includes('wk 50%'));
+    assert.ok(plain.includes('2d 2h 50%'));
     assert.ok(plain.includes('$0.123'));
     assert.ok(plain.length <= 120);
 
@@ -62,8 +62,8 @@ describe('cli-statusline formatter & --print-config', () => {
 
     const balanced = formatCliStatusLine(payload, { preset: 'balanced' }).replace(/\x1b\[[0-9;]*m/g, '');
     assert.ok(balanced.includes('2h 0m 91%'));
-    assert.ok(balanced.includes('wk 64%'));
-    assert.equal(balanced.includes('wk 5%'), false);
+    assert.ok(balanced.includes('3d 11h 64%'));
+    assert.equal(balanced.includes('2d 7h 5%'), false);
     assert.ok(balanced.includes('ttl 42s'));
 
     const compact = formatCliStatusLine(payload, { preset: 'compact' }).replace(/\x1b\[[0-9;]*m/g, '');

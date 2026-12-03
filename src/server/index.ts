@@ -51,3 +51,6 @@ const server = new McpStdioServer({
 });
 
 server.attach(process.stdin, process.stdout);
+setInterval(() => {
+  void getQuickQuotaPools().then((pools) => server.notifyQuotaPools(pools));
+}, 60_000).unref();
