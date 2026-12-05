@@ -1,6 +1,6 @@
 ---
 name: usage-monitor
-description: Open the read-only AGY Usage Monitor dashboard, inspect live TPS/TTFT/context/quota metrics, or print opt-in Antigravity CLI statusLine configuration.
+description: Open the read-only AGY Usage Monitor dashboard, inspect live TPS/TTFT/context/quota metrics, or print opt-in Antigravity CLI statusLine configuration. Don't use for general Antigravity usage or non-telemetry settings (use antigravity-guide).
 ---
 
 # AGY Usage Monitor
@@ -25,3 +25,7 @@ node ~/.gemini/config/plugins/agy-usage-monitor/dist/cli-statusline.mjs --print-
 Supported CLI flags: `--preset compact|balanced|full`, `--json`, and `--audit` (offline P50/P90 first-edit context and cold-cache overhead report).
 
 Merge the printed `"statusLine"` block manually into `~/.gemini/antigravity-cli/settings.json` (or manage it with `/statusline` in `agy`).
+
+## Native Antigravity Companion Controls
+- **Antigravity App (`v2.38.0+`)**: Enable **Settings > Appearance > Context and quota indicator** for inline composer context/quota tracking.
+- **Antigravity CLI (`v1.5.14–v1.5.16+`)**: Check live mid-turn quota with `/usage` (`/quota`), inspect compaction thresholds with `/context` (overridable via `AGY_CLI_AUTO_COMPACT_OVERRIDE=80%`), and stream live reasoning with `/thinking [on|off]`.

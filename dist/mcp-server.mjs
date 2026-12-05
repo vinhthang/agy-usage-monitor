@@ -2431,41 +2431,76 @@ var McpStdioServer = class {
   }
 };
 
+// src/server/quota-poller.ts
+var SIDEBAR_POLL_INTERVAL_MS = 3e3;
+var QUICK_CACHE_TTL_MS = 2e3;
+function createQuotaPoolPoller(deps) {
+  const ttlMs = deps.cacheTtlMs ?? QUICK_CACHE_TTL_MS;
+  const nowFn = deps.now ?? (() => Date.now());
+  let cached = { atMs: 0, pools: [] };
+  let inFlight = null;
+  const seed = (pools, atMs = nowFn()) => {
+    if (pools.length > 0) cached = { atMs, pools };
+  };
+  const getPools = async (forceFresh = false) => {
+    const now = nowFn();
+    if (!forceFresh && cached.pools.length > 0 && now - cached.atMs < ttlMs) {
+      return cached.pools;
+    }
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      const fetchAt = nowFn();
+      try {
+        const fresh = await deps.fetchLivePools(fetchAt);
+        if (fresh.length > 0) {
+          cached = { atMs: fetchAt, pools: fresh };
+          return fresh;
+        }
+      } catch {
+      }
+      return cached.pools;
+    })();
+    try {
+      return await inFlight;
+    } finally {
+      inFlight = null;
+    }
+  };
+  const tick = async () => {
+    const pools = await getPools(true);
+    if (pools.length > 0) deps.onPools?.(pools);
+    return pools;
+  };
+  return { getPools, seed, tick };
+}
+
 // src/server/index.ts
 var aggregator = new UsageAggregator();
 var quotaLsClient = new LsClient({ timeoutMs: 2e3 });
-var cachedPools = { atMs: 0, pools: [] };
-async function getQuickQuotaPools() {
-  const now = Date.now();
-  if (now - cachedPools.atMs < 15e3 && cachedPools.pools.length > 0) {
-    return cachedPools.pools;
-  }
-  try {
-    const sum = await quotaLsClient.retrieveUserQuotaSummary();
-    const pools = buildQuotaPoolsFromSummary(sum, now);
-    if (pools.length > 0) {
-      cachedPools = { atMs: now, pools };
-      return pools;
+var server;
+var poller = createQuotaPoolPoller({
+  fetchLivePools: async (now) => {
+    try {
+      const sum = await quotaLsClient.retrieveUserQuotaSummary();
+      const pools = buildQuotaPoolsFromSummary(sum, now);
+      if (pools.length > 0) return pools;
+    } catch {
     }
-  } catch {
-  }
-  try {
-    const us = await quotaLsClient.getUserStatus();
-    const configs = us?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
-    const pools = buildQuotaPools(configs, now);
-    cachedPools = { atMs: now, pools };
-    return pools;
-  } catch {
-    return cachedPools.pools;
-  }
-}
-var server = new McpStdioServer({
-  getQuotaPools: getQuickQuotaPools,
+    try {
+      const us = await quotaLsClient.getUserStatus();
+      const configs = us?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+      return buildQuotaPools(configs, now);
+    } catch {
+      return [];
+    }
+  },
+  onPools: (pools) => server.notifyQuotaPools(pools)
+});
+server = new McpStdioServer({
+  getQuotaPools: () => poller.getPools(false),
   getSnapshot: async (query) => {
     const snap = await aggregator.getSnapshot(query);
-    if (snap.quotaPools.length > 0) {
-      cachedPools = { atMs: snap.generatedAtMs, pools: snap.quotaPools };
-    }
+    poller.seed(snap.quotaPools, snap.generatedAtMs);
     return snap;
   },
   exportMarkdown: async (query) => {
@@ -2476,5 +2511,5 @@ var server = new McpStdioServer({
 });
 server.attach(process.stdin, process.stdout);
 setInterval(() => {
-  void getQuickQuotaPools().then((pools) => server.notifyQuotaPools(pools));
-}, 6e4).unref();
+  void poller.tick();
+}, SIDEBAR_POLL_INTERVAL_MS).unref();

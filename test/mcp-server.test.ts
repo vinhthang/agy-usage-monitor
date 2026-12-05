@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { McpStdioServer } from '../src/server/mcp-stdio.ts';
+import { createQuotaPoolPoller, SIDEBAR_POLL_INTERVAL_MS } from '../src/server/quota-poller.ts';
 
 function sendJsonRpcLines(
   server: McpStdioServer,
@@ -257,5 +258,65 @@ describe('MCP stdio server & SEP-1865 app metadata', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('polls sidebar quota every 3s, bypasses short cache on tick, and notifies title changes', async () => {
+    assert.equal(SIDEBAR_POLL_INTERVAL_MS, 3_000);
+    let nowMs = 1_700_000_000_000;
+    let fetches = 0;
+    let pct = 96;
+    const makePool = (p: number) => [
+      {
+        poolId: 'gemini-4',
+        label: 'Gemini 4',
+        remainingPct: p,
+        resetTimeIso: null,
+        resetInSeconds: 1800,
+        windowDurationSec: 18000,
+        expectedRemainingPct: 10,
+        paceDeltaPct: 86,
+        fiveHour: {
+          bucketId: 'gemini-5h',
+          window: '5h' as const,
+          label: '5-Hour',
+          remainingPct: p,
+          disabled: false,
+          description: '',
+          resetTimeIso: null,
+          resetInSeconds: 1800,
+          windowDurationSec: 18000,
+          expectedRemainingPct: 10,
+          paceDeltaPct: 86,
+        },
+        weekly: null,
+        buckets: [],
+        models: [],
+      },
+    ];
+    const notifications: number[] = [];
+    const poller = createQuotaPoolPoller({
+      now: () => nowMs,
+      fetchLivePools: async () => {
+        fetches += 1;
+        return makePool(pct);
+      },
+      onPools: (pools) => notifications.push(pools[0].remainingPct),
+    });
+
+    await poller.tick();
+    assert.equal(fetches, 1);
+    assert.deepEqual(notifications, [96]);
+
+    // Within 2s TTL, getPools(false) reuses cached result without extra RPC
+    nowMs += 500;
+    const cached = await poller.getPools(false);
+    assert.equal(fetches, 1);
+    assert.equal(cached[0].remainingPct, 96);
+
+    // Tick bypasses cache and picks up changed quota
+    pct = 94;
+    await poller.tick();
+    assert.equal(fetches, 2);
+    assert.deepEqual(notifications, [96, 94]);
   });
 });

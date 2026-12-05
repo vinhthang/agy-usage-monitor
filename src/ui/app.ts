@@ -1,22 +1,9 @@
-import {
-  App,
-  applyDocumentTheme,
-  applyHostStyleVariables,
-  type McpUiHostContext,
-} from '@modelcontextprotocol/ext-apps/app-with-deps';
+import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type { DashboardSnapshot, HistoryRange, MonitorTab } from '../core/types.ts';
 import { esc, formatQuotaHeadline } from './format.ts';
 import { renderSessionModal } from './session-modal.ts';
 import { registerKeyboardShortcuts } from './shortcuts.ts';
-import {
-  renderAnalytics,
-  renderBrandQuotaPills,
-  renderOverview,
-  renderSafety,
-  renderSteps,
-  renderStepsTableBody,
-  type ViewState,
-} from './views.ts';
+import { renderAnalytics, renderBrandQuotaPills, renderOverview, renderSafety, renderSteps, renderStepsTableBody, type ViewState } from './views.ts';
 
 interface UiState extends ViewState {
   snapshot: DashboardSnapshot | null;
@@ -205,20 +192,25 @@ function setupGlobalShortcuts(): void {
   });
 }
 
+const POLL_TIMEOUT_MS = 10_000;
+
+function toolArgs(includeAgent = true) {
+  return {
+    ...(state.selectedConversationId ? { conversationId: state.selectedConversationId } : {}),
+    range: state.range,
+    ...(includeAgent && state.agentFilter ? { agentFilter: state.agentFilter } : {}),
+  };
+}
+
 async function pollSnapshot(): Promise<void> {
   if (inFlightPoll) return inFlightPoll;
   inFlightPoll = (async () => {
     try {
       const caps = app.getHostCapabilities();
       if (!caps?.serverTools) return;
-      const res = await app.callServerTool({
-        name: 'app_get_snapshot',
-        arguments: {
-          ...(state.selectedConversationId ? { conversationId: state.selectedConversationId } : {}),
-          range: state.range,
-          ...(state.agentFilter ? { agentFilter: state.agentFilter } : {}),
-        },
-      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('Snapshot timed out')), POLL_TIMEOUT_MS); });
+      const res = await Promise.race([app.callServerTool({ name: 'app_get_snapshot', arguments: toolArgs() }), timeout]).finally(() => clearTimeout(timer));
       if (res?.structuredContent) {
         state.snapshot = res.structuredContent as unknown as DashboardSnapshot;
         state.errorMsg = null;
@@ -234,19 +226,9 @@ async function pollSnapshot(): Promise<void> {
   return inFlightPoll;
 }
 
-async function copyServerMarkdown(
-  toolName: 'app_export_markdown' | 'app_export_handoff',
-  statusKey: 'copyStatus' | 'handoffStatus'
-): Promise<void> {
+async function copyServerMarkdown(toolName: 'app_export_markdown' | 'app_export_handoff', statusKey: 'copyStatus' | 'handoffStatus'): Promise<void> {
   try {
-    const res = await app.callServerTool({
-      name: toolName,
-      arguments: {
-        ...(state.selectedConversationId ? { conversationId: state.selectedConversationId } : {}),
-        range: state.range,
-        ...(state.agentFilter ? { agentFilter: state.agentFilter } : {}),
-      },
-    });
+    const res = await app.callServerTool({ name: toolName, arguments: toolArgs() });
     const md = (res?.structuredContent as { markdown?: string } | undefined)?.markdown || '';
     if (md && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(md);
@@ -287,9 +269,11 @@ async function boot(): Promise<void> {
   applyContext(app.getHostContext());
   render();
   if (!state.snapshot) await pollSnapshot();
-  setInterval(() => {
+  const refreshIfVisible = () => {
     if (state.livePoll && document.visibilityState === 'visible' && !state.modalOpen) void pollSnapshot();
-  }, 3000);
+  };
+  document.addEventListener('visibilitychange', refreshIfVisible);
+  setInterval(refreshIfVisible, 3000);
 }
 
 void boot();
